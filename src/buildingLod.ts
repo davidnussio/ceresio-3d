@@ -3,7 +3,6 @@ import { MeshoptSimplifier } from 'meshoptimizer';
 import {
 	BufferAttribute,
 	BufferGeometry,
-	Color,
 	DoubleSide,
 	Matrix3,
 	Matrix4,
@@ -13,6 +12,9 @@ import {
 	type Sphere,
 	Vector3,
 } from 'three';
+import type { Lit } from './atmosphere';
+import type { GeoFrame } from './geo';
+import { ORTHO_GLSL, type Ortho } from './ortho';
 
 /**
  * Livelli di dettaglio per gli edifici. Il tileset swisstopo ha un solo livello
@@ -26,10 +28,11 @@ const LEVELS = [
 	{ from: 700, error: 1 },
 	{ from: 2000, error: 4 },
 ];
-const HIDE_BEYOND = 7000; // m: oltre, la nebbia li copre comunque
+const HIDE_BEYOND = 7000; // m: oltre, la foschia li copre comunque
 const IDENTITY = new Matrix4();
 const HYSTERESIS = 60; // m, per non alternare livelli al confine
 const BUDGET_MS = 5; // tempo massimo di semplificazione per frame
+const ROOF_UP = 0.3; // una faccia è "tetto" se la normale punta in alto più di così
 
 interface TileLod {
 	scene: Object3D;
@@ -38,30 +41,144 @@ interface TileLod {
 	// dati per la semplificazione, liberati quando tutti i livelli sono pronti
 	positions: Float32Array | null;
 	indices: Uint32Array | null;
+	lv: Float32Array | null;
+	info: Float32Array | null;
 	up: Vector3; // "alto" nel sistema del tile
-	roof: Color;
-	wall: Color;
 }
 
-function makeMaterial(flat: boolean) {
-	return new MeshStandardMaterial({
-		vertexColors: true,
-		roughness: 0.85,
-		metalness: 0,
-		side: DoubleSide,
-		flatShading: flat,
-	});
+/**
+ * Aspetto degli edifici, calcolato nello shader da due attributi per vertice:
+ *  - aLv: coordinata LV95 (m dall'angolo sud-ovest dell'area), per leggere l'ortofoto;
+ *  - aInfo: quota della base dell'edificio, altezza, numero casuale per edificio, tetto (1) o muro (0).
+ *
+ * I tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto per edificio e
+ * una griglia di finestre (vetri che riflettono il cielo, persiane, vetrine al piano terra)
+ * che in lontananza sfuma nel colore medio della facciata.
+ */
+const VERTEX_PARS = /* glsl */ `
+attribute vec2 aLv;
+attribute vec4 aInfo;
+varying vec2 vLv;
+varying vec4 vInfo;
+varying vec3 vWp;
+varying vec2 vAlong;
+`;
+const VERTEX_MAIN = /* glsl */ `
+vLv = aLv;
+vInfo = aInfo;
+vWp = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+// direzione orizzontale lungo il muro, dalla normale della faccia: ricavarla nel fragment shader dalle
+// derivate della posizione non funziona da vicino, dove la precisione dei float non basta più
+vec3 wallNormal = mat3( modelMatrix ) * objectNormal;
+vAlong = normalize( vec2( - wallNormal.z, wallNormal.x ) + vec2( 1e-4, 0.0 ) );
+`;
+const FRAGMENT_PARS = /* glsl */ `
+varying vec2 vLv;
+varying vec4 vInfo;
+varying vec3 vWp;
+varying vec2 vAlong;
+${ORTHO_GLSL}
+float bHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
+// intonaci: bianco caldo, crema, ocra, rosa, grigio, giallo (valori sRGB, resi lineari al quadrato)
+vec3 bPlaster( float id ) {
+	float k = id * 6.0;
+	vec3 c = vec3( 0.84, 0.80, 0.71 );
+	if ( k > 1.0 ) c = vec3( 0.82, 0.73, 0.56 );
+	if ( k > 2.0 ) c = vec3( 0.76, 0.60, 0.40 );
+	if ( k > 3.0 ) c = vec3( 0.78, 0.57, 0.48 );
+	if ( k > 4.0 ) c = vec3( 0.66, 0.66, 0.64 );
+	if ( k > 5.0 ) c = vec3( 0.84, 0.76, 0.52 );
+	return c * c;
 }
+float bRect( vec2 f, vec2 lo, vec2 hi, vec2 aa ) {
+	vec2 e = smoothstep( lo - aa, lo + aa, f ) * ( 1.0 - smoothstep( hi - aa, hi + aa, f ) );
+	return e.x * e.y;
+}
+`;
+const FRAGMENT_MAIN = /* glsl */ `
+float bRough = 0.82;
+float bMetal = 0.0;
+if ( vInfo.w > 0.5 ) {
+	diffuseColor.rgb = orthoColor( vLv, 0.5 );
+} else {
+	// arrotondato: l'interpolazione lo sporca di qualche bit e i numeri casuali che ne derivano cambierebbero a ogni pixel
+	float id = floor( vInfo.z * 4096.0 + 0.5 ) / 4096.0;
+	float y = vWp.y - vInfo.x; // altezza sopra la base dell'edificio
+	float H = vInfo.y;
+	vec3 wall = bPlaster( id ) * ( 0.9 + 0.2 * bHash( vec2( id, 3.7 ) ) );
+	wall *= 0.93 + 0.14 * texture2D( uNoise, vec2( vWp.x + vWp.z, vWp.y ) * 0.21 ).r;
+
+	// coordinate sulla facciata: lungo il muro e in altezza
+	vec2 cell = vec2( dot( vWp.xz, normalize( vAlong ) ) / 2.8 + id * 17.0, y / 3.05 );
+	vec2 ci = floor( cell );
+	vec2 f = cell - ci;
+	vec2 aa = fwidth( cell );
+	float detail = 1.0 - smoothstep( 0.04, 0.17, max( aa.x, aa.y ) );
+	// solo piani interi sotto la gronda
+	float storey = step( 0.0, ci.y ) * step( ( ci.y + 1.0 ) * 3.05, H - 0.4 );
+
+	bool shop = ci.y < 0.5 && fract( id * 7.31 ) > 0.55 && H > 9.0;
+	vec2 lo = shop ? vec2( 0.06, 0.10 ) : vec2( 0.29, 0.30 );
+	vec2 hi = shop ? vec2( 0.94, 0.84 ) : vec2( 0.71, 0.80 );
+	float opening = bRect( f, lo, hi, aa ) * storey;
+	float surround = bRect( f, lo - vec2( 0.035, 0.03 ), hi + vec2( 0.035, 0.05 ), aa ) * storey;
+
+	float wh = bHash( ci + id * 91.0 );
+	float shutter = shop ? 0.0 : step( wh, 0.24 ); // persiane chiuse
+	vec3 shutterColor = mix( vec3( 0.045, 0.10, 0.06 ), vec3( 0.13, 0.075, 0.045 ), step( 0.5, fract( id * 3.17 ) ) );
+	shutterColor *= mix( 1.0, 0.75 + 0.5 * step( 0.5, fract( f.y * 14.0 ) ), 1.0 - smoothstep( 0.1, 0.3, aa.y * 14.0 ) ); // lamelle
+	vec3 glass = mix( vec3( 0.20, 0.24, 0.28 ), vec3( 0.42, 0.42, 0.40 ), step( 0.78, wh ) ); // qualche tenda chiara
+	float glazing = opening * ( 1.0 - shutter );
+
+	vec3 c = mix( wall, wall * 1.1 + 0.035, surround );
+	c = mix( c, mix( glass, shutterColor, shutter ), opening );
+	// da lontano la griglia diventa il colore medio della facciata
+	c = mix( mix( wall, vec3( 0.16, 0.18, 0.20 ), 0.2 ), c, detail );
+	// zoccolo e sottogronda un po' più scuri: l'ombra che la luce diffusa non raggiunge
+	c *= mix( 0.66, 1.0, smoothstep( 0.0, 3.0, y ) ) * mix( 0.82, 1.0, smoothstep( 0.0, 0.9, H - y ) );
+	diffuseColor.rgb = c;
+	bRough = mix( 0.9, 0.07, glazing * detail );
+	bMetal = 0.7 * glazing * detail;
+}
+`;
 
 export class BuildingLod {
 	private ready = false;
 	private tiles: TilesRenderer;
+	private frame: GeoFrame;
 	private queue: TileLod[] = [];
 	private stats = { built: 0, ms: 0, prepared: 0, prepareMs: 0 };
+	private smooth: MeshStandardMaterial;
+	private flat: MeshStandardMaterial;
 
-	constructor(tiles: TilesRenderer) {
+	constructor(tiles: TilesRenderer, frame: GeoFrame, lit: Lit, ortho: Ortho) {
 		this.tiles = tiles;
+		this.frame = frame;
 		MeshoptSimplifier.ready.then(() => (this.ready = true));
+
+		// Due soli materiali per tutti gli edifici. Il TilesRenderer chiama dispose() sui materiali
+		// dei tile che scarica: qui non deve fare nulla, o lo shader verrebbe ricompilato ogni volta.
+		const make = (flatShading: boolean) => {
+			const m = lit(
+				new MeshStandardMaterial({ roughness: 0.82, metalness: 0, side: DoubleSide, flatShading }),
+				'building',
+				(shader) => {
+					Object.assign(shader.uniforms, ortho.uniforms);
+					shader.vertexShader = shader.vertexShader
+						.replace('#include <common>', `#include <common>${VERTEX_PARS}`)
+						.replace('#include <begin_vertex>', `#include <begin_vertex>${VERTEX_MAIN}`);
+					shader.fragmentShader = shader.fragmentShader
+						.replace('#include <common>', `#include <common>${FRAGMENT_PARS}`)
+						.replace('#include <color_fragment>', FRAGMENT_MAIN)
+						.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = bRough;')
+						.replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = bMetal;');
+				},
+			);
+			m.dispose = () => {};
+			return m;
+		};
+		this.smooth = make(false);
+		this.flat = make(true);
 	}
 
 	/**
@@ -79,15 +196,10 @@ export class BuildingLod {
 	private preparePart(scene: Object3D, toScene: Matrix4) {
 		scene.updateMatrixWorld(true);
 		const sceneInv = scene.matrixWorld.clone().invert();
-		const parts: { mesh: Mesh; rel: Matrix4; color: Color }[] = [];
+		const parts: { mesh: Mesh; rel: Matrix4 }[] = [];
 		scene.traverse((o) => {
 			if (!(o instanceof Mesh) || !o.geometry.attributes.position) return;
-			const m = Array.isArray(o.material) ? o.material[0] : o.material;
-			parts.push({
-				mesh: o,
-				rel: new Matrix4().multiplyMatrices(sceneInv, o.matrixWorld),
-				color: (m as MeshStandardMaterial).color?.clone() ?? new Color(0xdddddd),
-			});
+			parts.push({ mesh: o, rel: new Matrix4().multiplyMatrices(sceneInv, o.matrixWorld) });
 		});
 		if (!parts.length) return;
 
@@ -100,8 +212,9 @@ export class BuildingLod {
 		}
 		const pos = new Float32Array(vCount * 3);
 		const nor = new Float32Array(vCount * 3);
-		const col = new Float32Array(vCount * 3);
+		const batch = new Float32Array(vCount);
 		const idx = new Uint32Array(iCount);
+		const hasNormals = parts.every(({ mesh }) => mesh.geometry.attributes.normal);
 
 		// "alto" nel sistema del tile: direzione che `toScene * matrixWorld` porta su +y
 		const toWorld = new Matrix4().multiplyMatrices(toScene, scene.matrixWorld);
@@ -112,11 +225,11 @@ export class BuildingLod {
 		const nm = new Matrix3();
 		let vo = 0;
 		let io = 0;
-		const upness: number[] = [];
-		for (const { mesh, rel, color } of parts) {
+		for (const { mesh, rel } of parts) {
 			const g = mesh.geometry;
 			const gp = g.attributes.position;
 			const gn = g.attributes.normal;
+			const gb = g.attributes._batchid;
 			nm.getNormalMatrix(rel);
 			const identity = rel.equals(IDENTITY);
 			const plain = (a: typeof gp) => !('isInterleavedBufferAttribute' in a) && !a.normalized && a.array instanceof Float32Array;
@@ -129,28 +242,18 @@ export class BuildingLod {
 					pos[o + 1] = p.y;
 					pos[o + 2] = p.z;
 				}
-			let sumUp = 0;
 			if (gn) {
 				if (identity && plain(gn)) nor.set(gn.array as Float32Array, vo * 3);
-				for (let v = 0; v < gn.count; v++) {
-					const o = (vo + v) * 3;
-					if (identity && plain(gn)) n.set(nor[o], nor[o + 1], nor[o + 2]);
-					else {
+				else
+					for (let v = 0; v < gn.count; v++) {
 						n.fromBufferAttribute(gn, v).applyMatrix3(nm).normalize();
+						const o = (vo + v) * 3;
 						nor[o] = n.x;
 						nor[o + 1] = n.y;
 						nor[o + 2] = n.z;
 					}
-					sumUp += Math.abs(n.x * up.x + n.y * up.y + n.z * up.z);
-				}
 			}
-			for (let v = 0; v < gp.count; v++) {
-				const o = (vo + v) * 3;
-				col[o] = color.r;
-				col[o + 1] = color.g;
-				col[o + 2] = color.b;
-			}
-			upness.push(sumUp / Math.max(gp.count, 1));
+			if (gb) for (let v = 0; v < gp.count; v++) batch[vo + v] = gb.getX(v);
 			const count = g.index ? g.index.count : gp.count;
 			if (g.index) {
 				const src = g.index.array;
@@ -165,20 +268,55 @@ export class BuildingLod {
 
 		const geom = new BufferGeometry();
 		geom.setAttribute('position', new BufferAttribute(pos, 3));
-		if (parts[0].mesh.geometry.attributes.normal) geom.setAttribute('normal', new BufferAttribute(nor, 3));
-		else geom.computeVertexNormals();
-		geom.setAttribute('color', new BufferAttribute(col, 3));
 		geom.setIndex(new BufferAttribute(idx, 1));
+		if (hasNormals) geom.setAttribute('normal', new BufferAttribute(nor, 3));
+		else {
+			geom.computeVertexNormals();
+			nor.set(geom.attributes.normal.array as Float32Array);
+		}
+
+		// Attributi per lo shader. Ogni edificio ha il suo numero (_BATCHID): se ne ricavano
+		// la quota della base e l'altezza, più un numero casuale stabile per l'intonaco.
+		const { area } = this.frame.meta;
+		const lv = new Float32Array(vCount * 2);
+		const info = new Float32Array(vCount * 4);
+		const range = new Map<number, { min: number; max: number }>();
+		const te = toWorld.elements;
+		for (let v = 0; v < vCount; v++) {
+			const x = pos[v * 3];
+			const y = pos[v * 3 + 1];
+			const z = pos[v * 3 + 2];
+			const wx = te[0] * x + te[4] * y + te[8] * z + te[12];
+			const wy = te[1] * x + te[5] * y + te[9] * z + te[13];
+			const wz = te[2] * x + te[6] * y + te[10] * z + te[14];
+			const { e, n: north } = this.frame.toLV95(wx, wz);
+			lv[v * 2] = e - area.e0;
+			lv[v * 2 + 1] = north - area.n0;
+			info[v * 4] = wy;
+			const r = range.get(batch[v]);
+			if (!r) range.set(batch[v], { min: wy, max: wy });
+			else {
+				if (wy < r.min) r.min = wy;
+				if (wy > r.max) r.max = wy;
+			}
+		}
+		const seed = te[12] * 0.013 + te[14] * 0.029;
+		for (let v = 0; v < vCount; v++) {
+			const r = range.get(batch[v])!;
+			const h = Math.sin(batch[v] * 12.9898 + seed) * 43758.5453;
+			info[v * 4] = r.min;
+			info[v * 4 + 1] = r.max - r.min;
+			info[v * 4 + 2] = h - Math.floor(h);
+			info[v * 4 + 3] = nor[v * 3] * up.x + nor[v * 3 + 1] * up.y + nor[v * 3 + 2] * up.z > ROOF_UP ? 1 : 0;
+		}
+		geom.setAttribute('aLv', new BufferAttribute(lv, 2));
+		geom.setAttribute('aInfo', new BufferAttribute(info, 4));
 		geom.computeBoundingSphere();
-		const full = new Mesh(geom, makeMaterial(false));
+		const full = new Mesh(geom, this.smooth);
 		full.name = 'buildings_lod0';
 		full.castShadow = full.receiveShadow = true;
 		scene.add(full);
 		full.updateMatrixWorld();
-
-		// tetti = parte con le normali più verticali
-		const roofPart = upness.indexOf(Math.max(...upness));
-		const wallPart = parts.length > 1 ? (roofPart === 0 ? 1 : 0) : roofPart;
 
 		scene.userData.lod = {
 			scene,
@@ -186,14 +324,16 @@ export class BuildingLod {
 			level: 0,
 			positions: pos,
 			indices: idx,
+			lv,
+			info,
 			up,
-			roof: parts[roofPart].color,
-			wall: parts[wallPart].color,
 		} satisfies TileLod;
 	}
 
 	private build(t: TileLod, level: number) {
 		const pos = t.positions!;
+		const lv = t.lv!;
+		const info = t.info!;
 		// salda i vertici con la stessa posizione (le normali piatte li duplicano)
 		const remap = MeshoptSimplifier.generatePositionRemap(pos, 3);
 		const welded = new Uint32Array(t.indices!.length);
@@ -205,10 +345,11 @@ export class BuildingLod {
 			'Permissive',
 		]);
 
-		// geometria non indicizzata a facce piatte, colore da orientamento (tetto / muro)
+		// geometria non indicizzata a facce piatte; tetto o muro dall'orientamento della faccia
 		const n = out.length;
 		const gp = new Float32Array(n * 3);
-		const gc = new Float32Array(n * 3);
+		const gl = new Float32Array(n * 2);
+		const gi = new Float32Array(n * 4);
 		const a = new Vector3();
 		const b = new Vector3();
 		const c = new Vector3();
@@ -217,18 +358,25 @@ export class BuildingLod {
 			b.fromArray(pos, out[f + 1] * 3);
 			c.fromArray(pos, out[f + 2] * 3);
 			gp.set([a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z], f * 3);
-			const normal = b.sub(a).cross(c.sub(a)).normalize();
-			const color = normal.dot(t.up) > 0.35 ? t.roof : t.wall;
-			for (let k = 0; k < 3; k++) gc.set([color.r, color.g, color.b], (f + k) * 3);
+			const roof = b.sub(a).cross(c.sub(a)).normalize().dot(t.up) > ROOF_UP ? 1 : 0;
+			for (let k = 0; k < 3; k++) {
+				const src = out[f + k];
+				gl[(f + k) * 2] = lv[src * 2];
+				gl[(f + k) * 2 + 1] = lv[src * 2 + 1];
+				gi.set(info.subarray(src * 4, src * 4 + 3), (f + k) * 4);
+				gi[(f + k) * 4 + 3] = roof;
+			}
 		}
 		const geom = new BufferGeometry();
 		geom.setAttribute('position', new BufferAttribute(gp, 3));
-		geom.setAttribute('color', new BufferAttribute(gc, 3));
+		geom.setAttribute('aLv', new BufferAttribute(gl, 2));
+		geom.setAttribute('aInfo', new BufferAttribute(gi, 4));
 		geom.computeVertexNormals();
 		geom.computeBoundingSphere();
-		const mesh = new Mesh(geom, makeMaterial(true));
+		const mesh = new Mesh(geom, this.flat);
 		mesh.name = `buildings_lod${level}`;
 		mesh.userData.noCollide = true;
+		mesh.castShadow = mesh.receiveShadow = true;
 		mesh.visible = false;
 		t.scene.add(mesh);
 		mesh.updateMatrixWorld();
@@ -237,6 +385,8 @@ export class BuildingLod {
 		if (t.meshes.every(Boolean)) {
 			t.positions = null;
 			t.indices = null;
+			t.lv = null;
+			t.info = null;
 		}
 	}
 

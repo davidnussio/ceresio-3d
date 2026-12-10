@@ -8,10 +8,14 @@ import {
 	type PerspectiveCamera,
 	SRGBColorSpace,
 	TextureLoader,
+	Vector2,
 	Vector3,
 	type WebGLRenderer,
 } from 'three';
+import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
+import { ORTHO_GLSL, type Ortho } from './ortho';
+import { LAKE_LEVEL } from './water';
 
 /**
  * Livelli di dettaglio del terreno: passo della griglia in metri (multipli del passo
@@ -26,6 +30,9 @@ const MAX_PIXEL_ERROR = 2;
 const ERROR_QUANTILE = 0.999;
 const HYSTERESIS = 0.8; // per passare a un livello più grossolano serve un margine
 const BASIS_SPACING = 50; // m, griglia di interpolazione della base locale
+// Il fondale del lago (piatto, 25 cm sotto l'acqua) viene abbassato: così vicino alla superficie
+// dell'acqua, da lontano il buffer di profondità non riuscirebbe a distinguerli.
+const LAKE_BED_DROP = 40;
 
 interface Chunk {
 	meshes: Mesh[]; // uno per livello
@@ -70,7 +77,7 @@ function makeIndex(k: number) {
 	return new BufferAttribute(total > 65535 ? new Uint32Array(out) : new Uint16Array(out), 1);
 }
 
-export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer) {
+export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit, ortho: Ortho) {
 	const { area, step, cols, rows } = frame.meta;
 	const group = new Group();
 	group.name = 'terrain';
@@ -129,12 +136,31 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer) {
 			const maxErrors: number[] = [];
 
 			const mat = new MeshStandardMaterial({ color: 0x9aa58a, roughness: 1, metalness: 0 });
+			// Sopra l'ortofoto del km² (1 m/px) si sovrappongono le finestre ad alta risoluzione
+			// attorno alla camera e, da molto vicino, una grana fine che nasconde la sfocatura.
+			const chunkOrigin = new Vector2(e - area.e0, n - area.n0);
+			lit(mat, 'terrain', (shader) => {
+				Object.assign(shader.uniforms, ortho.uniforms, { uChunk: { value: chunkOrigin } });
+				shader.vertexShader = shader.vertexShader
+					.replace('#include <common>', '#include <common>\nuniform vec2 uChunk;\nvarying vec2 vLv;')
+					.replace('#include <uv_vertex>', '#include <uv_vertex>\nvLv = uChunk + uv * 1000.0;');
+				shader.fragmentShader = shader.fragmentShader
+					.replace('#include <common>', `#include <common>\nvarying vec2 vLv;\n${ORTHO_GLSL}`)
+					.replace(
+						'#include <map_fragment>',
+						/* glsl */ `#include <map_fragment>
+						diffuseColor.rgb = orthoDetail( diffuseColor.rgb, vLv, 0.0 );
+						float grain = texture2D( uNoise, vLv * 0.83 ).r * 0.6 + texture2D( uNoise, vLv * 0.097 ).r * 0.4;
+						diffuseColor.rgb *= 1.0 + ( grain - 0.5 ) * 0.4 * ( 1.0 - smoothstep( 6.0, 80.0, length( vViewPosition ) ) );`,
+					);
+			});
 			loader.load(`data/ortho/${e / 1000}_${n / 1000}.jpg`, (tex) => {
 				tex.colorSpace = SRGBColorSpace;
 				tex.anisotropy = anisotropy;
 				mat.map = tex;
 				mat.color.set(0xffffff);
 				mat.needsUpdate = true;
+				ortho.addChunk(tex.image as CanvasImageSource, e, n);
 			});
 
 			// Errore di ogni livello: quantile dello scarto tra griglia piena e interpolazione bilineare.
@@ -185,7 +211,8 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer) {
 						const c = c0 + i * m;
 						const r = r0 + j * m;
 						const v = j * side + i;
-						local(e + i * s, n + j * s, H(c, r), pos, v * 3);
+						const height = H(c, r);
+						local(e + i * s, n + j * s, height < LAKE_LEVEL - 0.15 ? height - LAKE_BED_DROP : height, pos, v * 3);
 						// normale dalla griglia piena: i livelli grossolani conservano il rilievo nella luce
 						const dE = (H(c + 1, r) - H(c - 1, r)) / (2 * step);
 						const dN = (H(c, r + 1) - H(c, r - 1)) / (2 * step);
@@ -224,6 +251,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer) {
 				geom.computeBoundingBox();
 				const mesh = new Mesh(geom, mat);
 				mesh.name = `terrain_${e / 1000}_${n / 1000}_lod${li}`;
+				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				mesh.visible = li === LEVEL_STEPS.length - 1;
 				group.add(mesh);

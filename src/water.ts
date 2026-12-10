@@ -112,15 +112,15 @@ export function createLake(
 		waterNormals: makeWaterNormals(),
 		sunDirection: sunDirection.clone().normalize(),
 		sunColor: new Color(0xfff4e0),
-		waterColor: new Color(0x082a30),
-		distortionScale: 3,
+		waterColor: new Color(0.02, 0.075, 0.09), // verde-blu del Ceresio visto dall'alto
+		distortionScale: 1.6,
 		fog,
 	});
 	water.name = 'lake';
 	water.rotation.x = -Math.PI / 2;
 	water.position.y = center.y;
 	const u = water.material.uniforms;
-	u.size.value = 2.6; // scala delle increspature
+	u.size.value = 7.5; // scala delle increspature: onde da mezzo metro a qualche metro, come su un lago
 	u.normalSampler.value.anisotropy = maxAnisotropy;
 
 	// Da lontano le increspature fini si ripetono a strisce: le si attenua con la distanza,
@@ -130,8 +130,18 @@ export function createLake(
 	water.material.fragmentShader = water.material.fragmentShader.replace(
 		original,
 		`float camDist = length( eye - worldPosition.xyz );
-					float ripple = mix( 1.0, 0.12, smoothstep( 150.0, 2500.0, camDist ) );
-					vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5 * ripple, 1.0, 1.5 * ripple ) );`,
+					float ripple = mix( 1.0, 0.1, smoothstep( 60.0, 1500.0, camDist ) );
+					vec3 surfaceNormal = normalize( noise.xzy * vec3( 0.9 * ripple, 1.0, 0.9 * ripple ) );`,
+	);
+
+	// Dall'alto il riflesso conta poco e si vede l'acqua profonda: al posto del grigio diffuso
+	// dello shader originale, il colore del lago, un po' più chiaro dove le onde guardano il sole.
+	const body = 'vec3 albedo = mix( ( sunColor * diffuseLight * 0.3 + scatter ) * getShadowMask(), reflectionSample + specularLight, reflectance );';
+	if (!water.material.fragmentShader.includes(body)) console.warn('Water: shader cambiato, colore del lago non corretto');
+	water.material.fragmentShader = water.material.fragmentShader.replace(
+		body,
+		`vec3 deep = waterColor * ( 0.75 + 0.6 * max( dot( surfaceNormal, eyeDirection ), 0.0 ) + 0.5 * diffuseLight );
+					vec3 albedo = mix( deep * getShadowMask(), reflectionSample + specularLight, reflectance );`,
 	);
 
 	if (wrapReflection) {

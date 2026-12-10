@@ -1,0 +1,327 @@
+import {
+	CanvasTexture,
+	DataTexture,
+	LinearFilter,
+	LinearMipmapLinearFilter,
+	RedFormat,
+	RepeatWrapping,
+	RGBAFormat,
+	SRGBColorSpace,
+	Texture,
+	UnsignedByteType,
+	Vector2,
+	Vector4,
+	type WebGLRenderer,
+} from 'three';
+import type { GeoFrame } from './geo';
+
+/**
+ * Ortofoto a più risoluzioni, campionata per coordinata LV95 e condivisa da terreno,
+ * tetti e alberi:
+ *
+ *  - una vista d'insieme di tutta l'area (circa 2 m/px), composta dai km² già scaricati;
+ *  - tre finestre mobili centrate davanti alla camera, riempite in streaming con i tile
+ *    WMTS di SWISSIMAGE a 50, 25 e 10 cm/px.
+ *
+ * Ogni finestra è una texture con indirizzamento toroidale: il tile (col, riga) sta sempre
+ * nella casella (col mod 8, riga mod 8), quindi muovendosi si ricaricano solo i tile nuovi
+ * e la ripetizione della texture dà un filtraggio corretto anche sui bordi. Una seconda
+ * texture 8×8 dice quali caselle contengono già il tile giusto.
+ */
+const WMTS = 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/2056';
+const ORIGIN_E = 2420000; // angolo nord-ovest della griglia WMTS in LV95
+const ORIGIN_N = 1350000;
+const TILE_PX = 256;
+const GRID = 8; // tile per lato di ogni finestra
+const MAX_REQUESTS = 8;
+const MAX_UPLOADS_PER_FRAME = 6;
+const FADE_IN = 0.35; // s
+
+/** Livelli WMTS: risoluzione in m/px e altezza dal suolo oltre cui il livello non serve. */
+const LEVELS = [
+	{ z: 26, res: 0.5, maxAgl: 1600 },
+	{ z: 27, res: 0.25, maxAgl: 750 },
+	{ z: 28, res: 0.1, maxAgl: 300 },
+];
+
+/** Rumore ripetibile a più ottave (valore medio 0.5), per grana e variazioni di colore. */
+function makeNoise(size = 256): DataTexture {
+	let seed = 12345;
+	const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+	const out = new Float32Array(size * size);
+	for (const [cells, weight] of [
+		[8, 0.3],
+		[32, 0.3],
+		[128, 0.25],
+		[256, 0.15],
+	]) {
+		const grid = Float32Array.from({ length: cells * cells }, rnd);
+		const scale = cells / size;
+		for (let y = 0; y < size; y++)
+			for (let x = 0; x < size; x++) {
+				const fx = x * scale;
+				const fy = y * scale;
+				const x0 = Math.floor(fx);
+				const y0 = Math.floor(fy);
+				const tx = fx - x0;
+				const ty = fy - y0;
+				const sx = tx * tx * (3 - 2 * tx);
+				const sy = ty * ty * (3 - 2 * ty);
+				const g = (i: number, j: number) => grid[(j % cells) * cells + (i % cells)];
+				out[y * size + x] +=
+					weight * ((g(x0, y0) * (1 - sx) + g(x0 + 1, y0) * sx) * (1 - sy) + (g(x0, y0 + 1) * (1 - sx) + g(x0 + 1, y0 + 1) * sx) * sy);
+			}
+	}
+	const data = new Uint8Array(size * size);
+	for (let i = 0; i < data.length; i++) data[i] = Math.min(255, Math.max(0, Math.round((0.5 + (out[i] - 0.5) * 1.9) * 255)));
+	const tex = new DataTexture(data, size, size, RedFormat, UnsignedByteType);
+	tex.wrapS = tex.wrapT = RepeatWrapping;
+	tex.generateMipmaps = true;
+	tex.minFilter = LinearMipmapLinearFilter;
+	tex.magFilter = LinearFilter;
+	tex.needsUpdate = true;
+	return tex;
+}
+
+interface Slot {
+	col: number;
+	row: number;
+	state: 'empty' | 'loading' | 'ready' | 'shown' | 'failed';
+	alpha: number;
+	abort?: AbortController;
+	bitmap?: ImageBitmap;
+}
+
+interface Layer {
+	span: number; // lato di un tile in metri
+	maxAgl: number;
+	z: number;
+	color: DataTexture;
+	valid: DataTexture;
+	slots: Slot[];
+	c0: number; // primo tile della finestra
+	r0: number;
+	on: number; // 0..1, per accendere e spegnere il livello senza scatti
+	win: Vector4;
+}
+
+export const ORTHO_LAYERS = LEVELS.length;
+
+/** GLSL: dichiarazioni e funzioni di campionamento. `lv` è in metri dall'angolo sud-ovest dell'area. */
+export const ORTHO_GLSL = /* glsl */ `
+uniform sampler2D uOverview;
+uniform sampler2D uNoise;
+uniform vec2 uAreaSize;
+${LEVELS.map((_, i) => `uniform sampler2D uClip${i};\nuniform sampler2D uValid${i};`).join('\n')}
+uniform vec4 uClipUv[${LEVELS.length}];
+uniform vec4 uClipWin[${LEVELS.length}];
+
+vec3 orthoDetail( vec3 base, vec2 lv, float bias ) {
+	vec3 c = base;
+	${LEVELS.map(
+		(_, i) => /* glsl */ `{
+		vec4 w = uClipWin[${i}];
+		vec2 d = abs( lv - w.xy ) / w.z;
+		vec2 uv = lv * uClipUv[${i}].xy + uClipUv[${i}].zw;
+		float m = w.w * ( 1.0 - smoothstep( 0.72, 0.94, max( d.x, d.y ) ) ) * smoothstep( 0.5, 1.0, texture2D( uValid${i}, uv ).r );
+		c = mix( c, texture2D( uClip${i}, uv, bias ).rgb, m );
+	}`,
+	).join('\n\t')}
+	return c;
+}
+
+vec3 orthoColor( vec2 lv, float bias ) {
+	return orthoDetail( texture2D( uOverview, lv / uAreaSize, bias ).rgb, lv, bias );
+}
+`;
+
+export class Ortho {
+	readonly uniforms: Record<string, { value: unknown }>;
+	private renderer: WebGLRenderer;
+	private frame: GeoFrame;
+	private layers: Layer[];
+	private inflight = 0;
+	private overview: HTMLCanvasElement;
+	private overviewTex: CanvasTexture;
+	private overviewDirty = false;
+	private overviewTimer = 0;
+	private pxPerKm: number;
+
+	constructor(frame: GeoFrame, renderer: WebGLRenderer) {
+		this.frame = frame;
+		this.renderer = renderer;
+		const { area } = frame.meta;
+		const anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+		// Vista d'insieme: 512 px per km² finché l'area sta in una texture da 4096.
+		const kmE = (area.e1 - area.e0) / 1000;
+		const kmN = (area.n1 - area.n0) / 1000;
+		this.pxPerKm = Math.min(512, Math.floor(4096 / Math.max(kmE, kmN)));
+		this.overview = document.createElement('canvas');
+		this.overview.width = kmE * this.pxPerKm;
+		this.overview.height = kmN * this.pxPerKm;
+		const ctx = this.overview.getContext('2d')!;
+		ctx.fillStyle = '#5f6b52';
+		ctx.fillRect(0, 0, this.overview.width, this.overview.height);
+		this.overviewTex = new CanvasTexture(this.overview);
+		this.overviewTex.colorSpace = SRGBColorSpace;
+		this.overviewTex.anisotropy = anisotropy;
+
+		this.layers = LEVELS.map(({ z, res, maxAgl }) => {
+			const size = TILE_PX * GRID;
+			const color = new DataTexture(new Uint8Array(size * size * 4), size, size, RGBAFormat, UnsignedByteType);
+			color.colorSpace = SRGBColorSpace;
+			color.wrapS = color.wrapT = RepeatWrapping;
+			color.generateMipmaps = true;
+			color.minFilter = LinearMipmapLinearFilter;
+			color.magFilter = LinearFilter;
+			color.anisotropy = anisotropy;
+			color.needsUpdate = true;
+			// dopo il primo caricamento i dati a zero non servono più: li aggiornano solo le copie parziali
+			color.onUpdate = () => {
+				(color.image as { data: Uint8Array | null }).data = null;
+			};
+
+			const valid = new DataTexture(new Uint8Array(GRID * GRID), GRID, GRID, RedFormat, UnsignedByteType);
+			valid.wrapS = valid.wrapT = RepeatWrapping;
+			valid.minFilter = valid.magFilter = LinearFilter;
+			valid.needsUpdate = true;
+
+			const slots: Slot[] = Array.from({ length: GRID * GRID }, () => ({ col: NaN, row: NaN, state: 'empty', alpha: 0 }));
+			return { span: TILE_PX * res, maxAgl, z, color, valid, slots, c0: NaN, r0: NaN, on: 0, win: new Vector4() };
+		});
+
+		const frac = (v: number) => v - Math.floor(v);
+		this.uniforms = {
+			uOverview: { value: this.overviewTex },
+			uNoise: { value: makeNoise() },
+			uAreaSize: { value: new Vector2(area.e1 - area.e0, area.n1 - area.n0) },
+			uClipUv: {
+				value: this.layers.map((l) => {
+					const s = 1 / (GRID * l.span);
+					return new Vector4(s, -s, frac((area.e0 - ORIGIN_E) * s), frac((ORIGIN_N - area.n0) * s));
+				}),
+			},
+			uClipWin: { value: this.layers.map((l) => l.win) },
+		};
+		this.layers.forEach((l, i) => {
+			this.uniforms[`uClip${i}`] = { value: l.color };
+			this.uniforms[`uValid${i}`] = { value: l.valid };
+		});
+	}
+
+	/** Aggiunge alla vista d'insieme l'ortofoto di un km² (angolo sud-ovest e, n). */
+	addChunk(image: CanvasImageSource, e: number, n: number) {
+		const { area } = this.frame.meta;
+		const px = this.pxPerKm;
+		const x = ((e - area.e0) / 1000) * px;
+		const y = ((area.n1 - n) / 1000 - 1) * px;
+		this.overview.getContext('2d')!.drawImage(image, x, y, px, px);
+		this.overviewDirty = true;
+	}
+
+	/**
+	 * Sposta le finestre e carica i tile mancanti.
+	 * @param e,n   posizione della camera in LV95
+	 * @param dirE,dirN  direzione di vista sul piano (non normalizzata: più è orizzontale, più la finestra avanza)
+	 * @param agl   altezza della camera dal suolo
+	 */
+	update(dt: number, e: number, n: number, dirE: number, dirN: number, agl: number) {
+		// la vista d'insieme si ricarica al massimo due volte al secondo mentre arrivano i km²
+		this.overviewTimer -= dt;
+		if (this.overviewDirty && this.overviewTimer <= 0) {
+			this.overviewTex.needsUpdate = true;
+			this.overviewDirty = false;
+			this.overviewTimer = 0.5;
+		}
+
+		const { area } = this.frame.meta;
+		const wanted: { layer: Layer; slot: Slot; index: number; d: number; li: number }[] = [];
+		let uploads = 0;
+
+		this.layers.forEach((l, li) => {
+			const active = agl < l.maxAgl;
+			l.on = Math.min(1, Math.max(0, l.on + (active ? dt : -dt) / 0.6));
+			if (active) {
+				// la finestra guarda avanti: è lì che la risoluzione si vede
+				const ahead = l.span * GRID * 0.3;
+				const fc = (e + dirE * ahead - ORIGIN_E) / l.span - GRID / 2;
+				const fr = (ORIGIN_N - (n + dirN * ahead)) / l.span - GRID / 2;
+				if (!(Math.abs(fc - l.c0) <= 0.75)) l.c0 = Math.round(fc);
+				if (!(Math.abs(fr - l.r0) <= 0.75)) l.r0 = Math.round(fr);
+
+				for (let j = 0; j < GRID; j++)
+					for (let i = 0; i < GRID; i++) {
+						const col = l.c0 + i;
+						const row = l.r0 + j;
+						const index = (((row % GRID) + GRID) % GRID) * GRID + (((col % GRID) + GRID) % GRID);
+						let slot = l.slots[index];
+						if (slot.col !== col || slot.row !== row) {
+							slot.abort?.abort();
+							slot.bitmap?.close();
+							slot = l.slots[index] = { col, row, state: 'empty', alpha: 0 };
+							l.valid.image.data![index] = 0;
+							l.valid.needsUpdate = true;
+						}
+						if (slot.state === 'empty') {
+							const ce = ORIGIN_E + (col + 0.5) * l.span;
+							const cn = ORIGIN_N - (row + 0.5) * l.span;
+							wanted.push({ layer: l, slot, index, li, d: Math.hypot(ce - e, cn - n) });
+						} else if (slot.state === 'ready' && uploads < MAX_UPLOADS_PER_FRAME) {
+							uploads++;
+							const src = new Texture(slot.bitmap);
+							this.renderer.copyTextureToTexture(
+								src,
+								l.color,
+								null,
+								new Vector2((index % GRID) * TILE_PX, Math.floor(index / GRID) * TILE_PX),
+							);
+							slot.bitmap!.close();
+							slot.bitmap = undefined;
+							slot.state = 'shown';
+						}
+						if (slot.state === 'shown' && slot.alpha < 1) {
+							slot.alpha = Math.min(1, slot.alpha + dt / FADE_IN);
+							l.valid.image.data![index] = Math.round(slot.alpha * 255);
+							l.valid.needsUpdate = true;
+						}
+					}
+			}
+			l.win.set(
+				ORIGIN_E + (l.c0 + GRID / 2) * l.span - area.e0,
+				ORIGIN_N - (l.r0 + GRID / 2) * l.span - area.n0,
+				(GRID / 2) * l.span,
+				Number.isNaN(l.c0) ? 0 : l.on,
+			);
+		});
+
+		if (this.inflight >= MAX_REQUESTS || !wanted.length) return;
+		// prima i livelli grossolani, poi i tile più vicini
+		wanted.sort((a, b) => a.li - b.li || a.d - b.d);
+		for (const w of wanted) {
+			if (this.inflight >= MAX_REQUESTS) break;
+			this.load(w.layer, w.slot);
+		}
+	}
+
+	private async load(layer: Layer, slot: Slot) {
+		slot.state = 'loading';
+		slot.abort = new AbortController();
+		this.inflight++;
+		try {
+			const res = await fetch(`${WMTS}/${layer.z}/${slot.col}/${slot.row}.jpeg`, { signal: slot.abort.signal });
+			if (!res.ok) throw new Error(String(res.status));
+			const bitmap = await createImageBitmap(await res.blob());
+			if (slot.abort.signal.aborted) bitmap.close();
+			else {
+				slot.bitmap = bitmap;
+				slot.state = 'ready';
+			}
+		} catch {
+			// fuori copertura (oltre confine) o richiesta annullata: resta l'ortofoto di base
+			if (!slot.abort.signal.aborted) slot.state = 'failed';
+		} finally {
+			this.inflight--;
+		}
+	}
+}

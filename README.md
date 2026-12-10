@@ -3,11 +3,14 @@
 Navigatore 3D di Lugano con three.js e dati swisstopo.
 
 - **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km in LV95 (E 2714–2722, N 1092–1099)
-- **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km²
+- **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km², più i tile WMTS a 50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
-- **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming
+- **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming, con tetti presi dalla foto aerea e facciate con finestre
+- **Alberi**: posizione e altezza dal tileset swisstopo della vegetazione, chiome colorate con l'ortofoto
+- **Luce**: sole con ombre a cascata, cielo con nuvole, luce ambiente dal cielo e foschia che si dirada con la quota
 - **Minimappa**: ortofoto con posizione, cono di vista e toponimi swissNAMES3D, in basso a destra
 - **Lago**: superficie d'acqua con riflessi in tempo reale, increspature animate e riflesso del sole
+- **Resa**: HDR con ombre, alone leggero e tone mapping (vedi "Resa fotorealistica")
 
 ## Avvio
 
@@ -69,6 +72,33 @@ sono in cima a `scripts/prepare-data.mjs`.
   Nel riflesso entrano solo gli edifici entro 600 m dalla camera: sono la parte più costosa da ridisegnare.
 
 Dati © swisstopo.
+
+## Resa fotorealistica
+
+- **Sole e ombre** (`src/atmosphere.ts`): il sole sta a sud-est, dove stava durante il volo dell'ortofoto, così le
+  ombre calcolate cadono dalla stessa parte di quelle già presenti nella foto. Le ombre usano quattro cascate
+  (70 m, 280 m, 1.1 km e 5.2 km dalla camera); le due più lontane si ridisegnano a turno.
+- **Cielo, luce ambiente e foschia**: il cielo è lo `Sky` di three.js con le nuvole. Da una sua copia senza disco
+  solare si ricavano la mappa ambiente (luce diffusa e riflessi nei vetri) e il colore dell'orizzonte, a cui tende
+  la foschia: le montagne lontane sfumano nel cielo. La foschia sostituisce i frammenti di shader della nebbia di
+  three.js e si dirada in modo esponenziale con la quota; verso il sole è più chiara.
+- **Ortofoto ad alta risoluzione** (`src/ortho.ts`): tre finestre di 8×8 tile WMTS (50, 25 e 10 cm/px) seguono la
+  camera, spostate in avanti nella direzione di vista. Ogni finestra è una texture a indirizzamento toroidale:
+  muovendosi si caricano solo i tile nuovi, copiati direttamente nella texture. Un livello si attiva solo sotto
+  una certa altezza dal suolo. Terreno, tetti e alberi leggono la stessa ortofoto per coordinata LV95.
+- **Edifici** (`src/buildingLod.ts`): i tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto
+  per edificio e una griglia di finestre generata nello shader, con vetri che riflettono il cielo, persiane e
+  vetrine al piano terra; da lontano la griglia sfuma nel colore medio della facciata. L'ortofoto non è
+  rettificata sugli edifici, quindi sui tetti alti l'immagine può risultare spostata di qualche metro.
+- **Alberi** (`src/trees.ts`): del tileset swisstopo si tengono solo posizione e altezza di ogni albero. Le chiome
+  sono masse a bozzi con tre livelli di dettaglio, colorate con l'ortofoto nel punto in cui sta l'albero: dall'alto
+  il bosco resta quello della foto, di lato acquista volume e ombre. Entro 700 m dalle masse escono ciuffi di
+  foglie (quadrati con una texture ritagliata, generata all'avvio) che rompono il profilo; il bordo resta morbido
+  grazie all'MSAA. Si vedono fino a 2.2 km.
+- **Resa finale**: la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui riflessi del sole e
+  tone mapping ACES. Il buffer di profondità è quello standard (piano vicino a 30 cm): quello logaritmico
+  impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo il fondale del lago, che sta 25 cm
+  sotto l'acqua, nel modello è abbassato di 40 m.
 
 ## Percorso disegnato
 

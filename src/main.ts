@@ -1,28 +1,34 @@
 import {
 	ACESFilmicToneMapping,
 	Clock,
-	Color,
-	DirectionalLight,
-	Fog,
-	HemisphereLight,
+	HalfFloatType,
 	MathUtils,
 	PerspectiveCamera,
 	Scene,
+	Vector2,
 	Vector3,
 	WebGLRenderer,
+	WebGLRenderTarget,
 } from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { createAtmosphere } from './atmosphere';
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
 import { GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
+import { Ortho } from './ortho';
 import { PathTour } from './path';
 import { buildTerrain } from './terrain';
+import { createTrees } from './trees';
 import { createLake } from './water';
 import './style.css';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const EXPOSURE = 0.85;
 const loading = $('loading');
 const loadingText = $('loading-text');
 const status = $('status');
@@ -47,52 +53,54 @@ async function main() {
 	]);
 	const frame = new GeoFrame(meta, new Float32Array(buf));
 
-	const renderer = new WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+	// L'antialiasing lo fa il buffer HDR del compositore (MSAA), non il canvas.
+	// Profondità standard, non logaritmica: quella logaritmica scrive la profondità nel fragment shader
+	// e impedisce alla GPU di scartare in anticipo i pixel nascosti, che qui costano (ombre, ortofoto).
+	// Con il piano vicino a 30 cm l'errore a 8 km resta sotto il pixel.
+	const renderer = new WebGLRenderer({ antialias: false });
 	renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 	renderer.setSize(innerWidth, innerHeight);
 	renderer.toneMapping = ACESFilmicToneMapping;
-	renderer.toneMappingExposure = 0.55;
+	renderer.toneMappingExposure = EXPOSURE;
 	$('app').appendChild(renderer.domElement);
 
 	const scene = new Scene();
-	const haze = new Color(0xc8d6e2);
-	scene.fog = new Fog(haze, 2500, 14000);
-	scene.background = haze;
+	const camera = new PerspectiveCamera(65, innerWidth / innerHeight, 0.3, 60000);
 
-	const camera = new PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 60000);
+	// Cielo, sole con ombre, luce ambiente e foschia
+	const atmosphere = createAtmosphere(scene, camera, renderer);
+	const { lit } = atmosphere;
 
-	// Cielo e sole
-	const sky = new Sky();
-	sky.scale.setScalar(50000);
-	const sun = new Vector3().setFromSphericalCoords(1, MathUtils.degToRad(90 - 35), MathUtils.degToRad(200));
-	const u = sky.material.uniforms;
-	u.sunPosition.value.copy(sun);
-	u.turbidity.value = 6;
-	u.rayleigh.value = 1.4;
-	u.mieCoefficient.value = 0.004;
-	u.mieDirectionalG.value = 0.8;
-	scene.add(sky);
-
-	scene.add(new HemisphereLight(0xdfe9f5, 0x5d5a48, 1.6));
-	const sunLight = new DirectionalLight(0xfff1dc, 2.6);
-	sunLight.position.copy(sun).multiplyScalar(5000);
-	scene.add(sunLight);
+	// Ortofoto: vista d'insieme più finestre ad alta risoluzione attorno alla camera
+	const ortho = new Ortho(frame, renderer);
 
 	// Terreno, con livelli di dettaglio
 	const t0 = performance.now();
-	const terrain = buildTerrain(frame, renderer);
+	const terrain = buildTerrain(frame, renderer, lit, ortho);
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
 
-	// Edifici
-	const { tiles: buildings, lod: buildingLod } = createBuildings(frame, camera, renderer);
+	// Edifici e alberi
+	const { tiles: buildings, lod: buildingLod } = createBuildings(frame, camera, renderer, lit, ortho);
 	scene.add(buildings.group);
+	const trees = createTrees(frame, camera, renderer, lit, ortho);
+	scene.add(trees.tiles.group, trees.group);
 
-	// Lago: nel riflesso solo gli edifici entro 600 m dalla camera
-	const lake = createLake(frame, sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
-		withNearbyBuildingsOnly(buildings, camera.position, 600, render),
+	// Lago: nel riflesso solo gli edifici e gli alberi vicini alla camera
+	const lake = createLake(frame, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
+		withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
 	);
 	scene.add(lake.mesh);
+
+	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping
+	const composer = new EffectComposer(
+		renderer,
+		new WebGLRenderTarget(innerWidth, innerHeight, { type: HalfFloatType, samples: 4 }),
+	);
+	composer.addPass(new RenderPass(scene, camera));
+	composer.addPass(new UnrealBloomPass(new Vector2(innerWidth, innerHeight), 0.1, 0.4, 1.4));
+	composer.addPass(new OutputPass());
+	composer.setSize(innerWidth, innerHeight);
 
 	const collider = new BuildingCollider(buildings);
 	const controls = new NavigatorControls(camera, renderer.domElement, frame);
@@ -154,24 +162,32 @@ async function main() {
 		camera.aspect = innerWidth / innerHeight;
 		camera.updateProjectionMatrix();
 		renderer.setSize(innerWidth, innerHeight);
+		composer.setSize(innerWidth, innerHeight);
+		atmosphere.resize();
 		buildings.setResolutionFromRenderer(camera, renderer);
+		trees.resize();
 	});
 
-	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour } });
+	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer } });
 	loading.classList.add('done');
 
 	const clock = new Clock();
+	const view = new Vector3();
 	let statusTimer = 0;
-	renderer.setAnimationLoop(() => {
+	const frameLoop = () => {
 		const dt = clock.getDelta();
 		if (tour.active) tour.update(dt);
 		else controls.update(dt);
 		lake.update(dt);
 		terrain.update(camera, innerHeight);
-		camera.updateMatrixWorld();
+		atmosphere.update(dt);
 		buildings.update();
 		buildingLod.update(camera.position);
-		renderer.render(scene, camera);
+		trees.update();
+		const here = frame.toLV95(camera.position.x, camera.position.z);
+		camera.getWorldDirection(view);
+		ortho.update(dt, here.e, here.n, view.x, -view.z, camera.position.y - frame.groundY(camera.position.x, camera.position.z));
+		composer.render(dt);
 		minimap.update();
 
 		statusTimer -= dt;
@@ -188,7 +204,10 @@ async function main() {
 				`<span>Quota ${Math.round(ground + agl)} m · ${Math.round(agl)} m dal suolo</span>` +
 				`<span>Rotta ${Math.round(heading)}° · ${Math.round(speed)} km/h (base ${Math.round(controls.baseSpeed * 3.6)})</span>`;
 		}
-	});
+	};
+	renderer.setAnimationLoop(frameLoop);
+	// in sviluppo: permette di far avanzare i frame a mano (una scheda nascosta ne riceve uno al secondo)
+	if (import.meta.env.DEV) Object.assign((window as unknown as { app: object }).app, { frameLoop });
 }
 
 let flashTimer = 0;

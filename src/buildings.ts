@@ -2,13 +2,15 @@ import { TilesRenderer } from '3d-tiles-renderer';
 import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
 import { Box3, type Camera, type Object3D, Sphere, Vector3, type WebGLRenderer } from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import type { Lit } from './atmosphere';
 import { BuildingLod } from './buildingLod';
 import type { GeoFrame } from './geo';
+import type { Ortho } from './ortho';
 
 const BUILDINGS_URL = 'https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json';
 
 /** swissBUILDINGS3D come 3D Tiles (ECEF), riportati nel sistema locale della scena. */
-export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGLRenderer) {
+export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGLRenderer, lit: Lit, ortho: Ortho) {
 	const tiles = new TilesRenderer(BUILDINGS_URL);
 	const draco = new DRACOLoader().setDecoderPath('draco/');
 	tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
@@ -23,7 +25,7 @@ export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGL
 	tiles.group.matrixWorldNeedsUpdate = true;
 
 	// Livelli di dettaglio generati al volo (il tileset ne ha uno solo).
-	const lod = new BuildingLod(tiles);
+	const lod = new BuildingLod(tiles, frame, lit, ortho);
 
 	// Nasconde gli edifici fuori dall'area del terreno e prepara i livelli di dettaglio.
 	const box = new Box3();
