@@ -46,6 +46,7 @@ export class PathTour {
 	private lookYaw = 0; // scostamento dello sguardo dato dal mouse
 	private lookPitch = 0;
 	private dragging = false;
+	private lastLook = 0;
 	private saved: { pos: Vector3; yaw: number; pitch: number } | null = null;
 	private transition: { from: Vector3; to: Vector3; fromPitch: number; toPitch: number; t: number } | null = null;
 	private overview = new Vector3();
@@ -105,28 +106,20 @@ export class PathTour {
 
 		window.addEventListener('keydown', (e) => this.onKey(e));
 		dom.addEventListener('click', (e) => this.onClick(e));
-		dom.addEventListener('mousedown', (e) => {
+		// mouse (il touch passa da look, zoom e pan, chiamati dai controlli touch)
+		dom.addEventListener('pointerdown', (e) => {
+			if (e.pointerType === 'touch') return;
 			if (this.state === 'running' || this.state === 'paused') this.dragging = e.button === 0;
 		});
-		window.addEventListener('mouseup', () => (this.dragging = false));
-		window.addEventListener('mousemove', (e) => {
-			if (!this.dragging) return;
-			this.lookYaw -= e.movementX * 0.004;
-			this.lookPitch = MathUtils.clamp(this.lookPitch - e.movementY * 0.004, -1.2, 1.2);
+		window.addEventListener('pointerup', () => (this.dragging = false));
+		window.addEventListener('pointermove', (e) => {
+			if (this.dragging && e.pointerType !== 'touch') this.look(e.movementX, e.movementY);
 		});
 		dom.addEventListener(
 			'wheel',
 			(e) => {
-				if (this.state === 'drawing') {
-					// zoom in modalità disegno
-					const f = 1.15 ** -wheelSteps(e);
-					const ground = this.frame.groundY(camera.position.x, camera.position.z);
-					const agl = MathUtils.clamp((camera.position.y - ground) * f, 150, this.overview.y - ground);
-					camera.position.y = ground + agl;
-				} else if (this.state === 'running' || this.state === 'paused') {
-					this.speedFactor = MathUtils.clamp(this.speedFactor * 1.25 ** wheelSteps(e), 0.25, 40);
-					this.onChange();
-				}
+				if (this.state === 'drawing') this.zoom(1.15 ** -wheelSteps(e));
+				else this.scaleSpeed(1.25 ** wheelSteps(e));
 			},
 			{ passive: true },
 		);
@@ -154,6 +147,39 @@ export class PathTour {
 
 	get styleLabel() {
 		return STYLES[this.style].label;
+	}
+
+	/** Durante la corsa: sguardo spostato di (dx, dy) pixel; rientra da solo poco dopo. */
+	look(dx: number, dy: number, perPixel = 0.004) {
+		if (this.state !== 'running' && this.state !== 'paused') return;
+		this.lookYaw -= dx * perPixel;
+		this.lookPitch = MathUtils.clamp(this.lookPitch - dy * perPixel, -1.2, 1.2);
+		this.lastLook = performance.now();
+	}
+
+	/** In disegno: avvicina (factor < 1) o allontana la vista dall'alto. */
+	zoom(factor: number) {
+		if (this.state !== 'drawing') return;
+		const cam = this.camera.position;
+		const ground = this.frame.groundY(cam.x, cam.z);
+		cam.y = ground + MathUtils.clamp((cam.y - ground) * factor, 150, this.overview.y - ground);
+	}
+
+	/** In disegno: trascina la mappa di (dx, dy) pixel, come con un dito sulla carta. */
+	pan(dx: number, dy: number) {
+		if (this.state !== 'drawing' || this.transition) return;
+		const cam = this.camera.position;
+		const agl = cam.y - this.frame.groundY(cam.x, cam.z);
+		const perPixel = (2 * agl * Math.tan(MathUtils.degToRad(this.camera.fov / 2))) / this.dom.clientHeight;
+		cam.x -= dx * perPixel;
+		cam.z -= dy * perPixel;
+	}
+
+	/** Durante la corsa: moltiplica la velocità. */
+	scaleSpeed(factor: number) {
+		if (this.state !== 'running' && this.state !== 'paused') return;
+		this.speedFactor = MathUtils.clamp(this.speedFactor * factor, 0.25, 40);
+		this.onChange();
 	}
 
 	// ------------------------------------------------------------ modalità
@@ -379,8 +405,8 @@ export class PathTour {
 		const yaw = Math.atan2(-dx, -dz);
 		const pitch = Math.atan2(aheadY - here.y, Math.hypot(dx, dz)) * (this.style === 'piedi' ? 0.5 : 0.6);
 
-		// scostamento del mouse che rientra dolcemente quando si lascia il tasto
-		if (!this.dragging) {
+		// scostamento dello sguardo che rientra dolcemente quando si lascia il tasto o il dito
+		if (!this.dragging && performance.now() - this.lastLook > 250) {
 			const k = 1 - Math.exp(-dt * 2);
 			this.lookYaw -= this.lookYaw * k;
 			this.lookPitch -= this.lookPitch * k;

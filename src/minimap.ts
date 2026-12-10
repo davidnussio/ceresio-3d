@@ -114,10 +114,12 @@ export class Minimap {
 		this.resize();
 	}
 
-	private resize() {
+	resize() {
 		const { area } = this.frame.meta;
-		let w = SMALL_SIZE;
-		let h = SMALL_SIZE;
+		// sugli schermi stretti (smartphone) la minimappa è più piccola
+		const small = Math.min(SMALL_SIZE, Math.round(Math.min(innerWidth, innerHeight) * 0.34));
+		let w = small;
+		let h = small;
 		if (this.big) {
 			const aspect = (area.e1 - area.e0) / (area.n1 - area.n0);
 			h = Math.min(innerHeight * 0.8, (innerWidth * 0.8) / aspect);

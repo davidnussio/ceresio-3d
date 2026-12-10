@@ -2,7 +2,8 @@
 <html lang="it">
 	<head>
 		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+		<meta name="theme-color" content="#1b2530" />
 		<title>Lugano 3D</title>
 	</head>
 	<body>
@@ -10,10 +11,18 @@
 		<div id="crosshair"></div>
 		<div id="flash"></div>
 		<div id="status"></div>
-		<div id="tour"></div>
+		<div id="tour"><div id="tour-info"></div><div id="tour-actions"></div></div>
 		<aside id="help">
 			<h1>Lugano 3D</h1>
-			<dl>
+			<dl class="touch-only">
+				<dt>Joystick</dt><dd>muoviti (poco spinto: piano)</dd>
+				<dt>Un dito</dt><dd>guarda intorno</dd>
+				<dt>Due dita</dt><dd>pizzica per la velocità</dd>
+				<dt>▲ ▼</dt><dd>sali / scendi (a piedi: salta)</dd>
+				<dt>☰</dt><dd>luoghi, mappa, percorso, volo / a piedi</dd>
+				<dt>Minimappa</dt><dd>tocca per allargarla, poi tocca un punto per andarci</dd>
+			</dl>
+			<dl class="mouse-only">
 				<dt>Clic</dt><dd>cattura il mouse (Esc per liberarlo)</dd>
 				<dt>Trascina</dt><dd>guarda intorno senza catturare</dd>
 				<dt>W A S D / frecce</dt><dd>muoviti</dd>

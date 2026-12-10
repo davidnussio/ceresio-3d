@@ -37,7 +37,7 @@ const AMBIENT = 0.19;
 
 /** Fine di ogni cascata di ombre, in metri dalla camera. */
 const CASCADES = [70, 280, 1100, 5200];
-const SHADOW_MAP = 2048;
+const SHADOW_MAP = 2048; // px per cascata; sui dispositivi touch la metà
 const LIGHT_FAR = 14000;
 
 /** Foschia: densità (1/m) a quota lago e altezza di scala (m) con cui si dirada salendo. */
@@ -71,7 +71,12 @@ function makeSky(sun: Vector3) {
 
 const glslVec3 = (c: Color) => `vec3( ${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)} )`;
 
-export function createAtmosphere(scene: Scene, camera: PerspectiveCamera, renderer: WebGLRenderer) {
+export function createAtmosphere(
+	scene: Scene,
+	camera: PerspectiveCamera,
+	renderer: WebGLRenderer,
+	{ shadowMapSize = SHADOW_MAP } = {},
+) {
 	const az = MathUtils.degToRad(SUN_AZIMUTH);
 	const el = MathUtils.degToRad(SUN_ELEVATION);
 	// x = est, y = alto, z = sud
@@ -95,7 +100,12 @@ export function createAtmosphere(scene: Scene, camera: PerspectiveCamera, render
 	const probe = new WebGLRenderTarget(8, 8, { type: FloatType });
 	const probeCam = new PerspectiveCamera(8, 1, 0.1, 100);
 	const pixels = new Float32Array(8 * 8 * 4);
+	// Senza EXT_color_buffer_float (alcuni smartphone) non si può leggere un buffer float:
+	// si usa un azzurro misurato su un computer che ce l'ha.
+	const fallback = new Color(0.77, 1.17, 1.37);
+	const canRead = renderer.extensions.has('EXT_color_buffer_float');
 	const sampleSky = (azimuthDeg: number, elevationDeg: number) => {
+		if (!canRead) return fallback.clone();
 		const a = MathUtils.degToRad(azimuthDeg);
 		const e = MathUtils.degToRad(elevationDeg);
 		probeCam.lookAt(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));
@@ -109,7 +119,7 @@ export function createAtmosphere(scene: Scene, camera: PerspectiveCamera, render
 			c.g += pixels[i + 1] / 64;
 			c.b += pixels[i + 2] / 64;
 		}
-		return Number.isFinite(c.r + c.g + c.b) && c.r + c.g + c.b > 0 ? c : new Color(0.55, 0.66, 0.8);
+		return Number.isFinite(c.r + c.g + c.b) && c.r + c.g + c.b > 0 ? c : fallback.clone();
 	};
 	const haze = sampleSky(SUN_AZIMUTH + 180, 1.5).lerp(sampleSky(SUN_AZIMUTH + 90, 1.5), 0.5);
 	const hazeSun = sampleSky(SUN_AZIMUTH, 1.5).lerp(haze, 0.45);
@@ -173,7 +183,7 @@ export function createAtmosphere(scene: Scene, camera: PerspectiveCamera, render
 		customSplitsCallback: (_count: number, _near: number, far: number, breaks: number[]) => {
 			for (const d of CASCADES) breaks.push(Math.min(d / far, 1));
 		},
-		shadowMapSize: SHADOW_MAP,
+		shadowMapSize,
 		lightDirection: sun.clone().negate(),
 		lightIntensity: SUN_INTENSITY,
 		lightNear: 1,
@@ -190,7 +200,7 @@ export function createAtmosphere(scene: Scene, camera: PerspectiveCamera, render
 		csm.updateFrustums();
 		for (const light of csm.lights) {
 			const cam = light.shadow.camera;
-			const texel = (cam.right - cam.left) / SHADOW_MAP;
+			const texel = (cam.right - cam.left) / shadowMapSize;
 			light.shadow.normalBias = texel * 1.8;
 			light.shadow.bias = (-texel * 0.6) / LIGHT_FAR;
 		}

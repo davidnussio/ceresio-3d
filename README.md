@@ -52,6 +52,22 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | M | mappa grande: clic per spostarti in quel punto |
 | H | mostra / nascondi aiuto |
 
+### Smartphone e tablet
+
+Su schermi touch compaiono controlli propri (`src/touch.ts`):
+
+| Gesto | Azione |
+| --- | --- |
+| Joystick in basso a sinistra | muoviti (poco spinto: piano) |
+| Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
+| Due dita | pizzico: velocità di volo; nel disegno zoom |
+| ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, aiuto |
+| Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
+
+Il disegno del percorso ha i suoi pulsanti (togli, svuota, piedi / drone, parti, esci). Sui dispositivi touch la
+scena usa al massimo 1.5 pixel per punto e ombre a 1024 px, per GPU e batteria.
+
 In volo la velocità segue l'altezza dal suolo: vale quella di base a 150 m, scende fino a un ottavo vicino a
 terra e sale fino al triplo in quota. Si parte dolcemente e ci si ferma in fretta. La rotella e il trackpad
 cambiano la velocità di base in proporzione al gesto, con un tetto di cinque scatti (15% l'uno) al secondo.

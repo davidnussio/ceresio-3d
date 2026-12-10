@@ -71,6 +71,8 @@ export class NavigatorControls {
 	private normal = new Vector3();
 	/** Collisione con gli edifici; null = nessuna. */
 	collider: BuildingCollider | null = null;
+	/** Ingresso analogico dei controlli touch, da -1 a 1: si somma ai tasti. */
+	readonly analog = { forward: 0, right: 0, up: 0 };
 
 	constructor(
 		private camera: PerspectiveCamera,
@@ -88,36 +90,55 @@ export class NavigatorControls {
 		window.addEventListener('keyup', (e) => this.keys.delete(e.code));
 		window.addEventListener('blur', () => this.keys.clear());
 
-		dom.addEventListener('mousedown', (e) => {
-			if (e.button !== 0 || !this.enabled) return;
+		// Solo mouse e penna: il touch ha i suoi controlli (touch.ts), che chiamano look().
+		dom.addEventListener('pointerdown', (e) => {
+			if (e.pointerType === 'touch' || e.button !== 0 || !this.enabled) return;
 			this.dragging = true;
 			this.dragMoved = 0;
 		});
-		window.addEventListener('mouseup', () => {
+		window.addEventListener('pointerup', (e) => {
+			if (e.pointerType === 'touch') return;
 			if (this.dragging && this.dragMoved < 4 && !this.locked) dom.requestPointerLock();
 			this.dragging = false;
 		});
-		window.addEventListener('mousemove', (e) => {
-			if (!this.enabled || (!this.locked && !this.dragging)) return;
+		window.addEventListener('pointermove', (e) => {
+			if (e.pointerType === 'touch' || !this.enabled || (!this.locked && !this.dragging)) return;
 			this.dragMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
-			const s = this.locked ? 0.0022 : 0.004;
-			this.yaw -= e.movementX * s;
-			this.pitch = MathUtils.clamp(this.pitch - e.movementY * s, -1.55, 1.55);
+			this.look(e.movementX, e.movementY, this.locked ? 0.0022 : 0.004);
 		});
 		dom.addEventListener(
 			'wheel',
 			(e) => {
 				e.preventDefault();
 				if (!this.enabled) return;
-				this.baseSpeed = MathUtils.clamp(this.baseSpeed * 1.15 ** wheelSteps(e), 2, 600);
+				this.scaleSpeed(1.15 ** wheelSteps(e));
 			},
 			{ passive: false },
 		);
 	}
 
-	/** Tasti premuti (codici fisici), letti anche da altri sistemi. */
+	/** Ruota lo sguardo di (dx, dy) pixel. */
+	look(dx: number, dy: number, perPixel = 0.004) {
+		if (!this.enabled) return;
+		this.yaw -= dx * perPixel;
+		this.pitch = MathUtils.clamp(this.pitch - dy * perPixel, -1.55, 1.55);
+	}
+
+	/** Moltiplica la velocità di volo di base. */
+	scaleSpeed(factor: number) {
+		this.baseSpeed = MathUtils.clamp(this.baseSpeed * factor, 2, 600);
+	}
+
+	/** Tasti premuti (codici fisici), letti anche da altri sistemi; il joystick touch conta come WASD. */
 	get pressed(): ReadonlySet<string> {
-		return this.keys;
+		const a = this.analog;
+		if (Math.abs(a.forward) < 0.4 && Math.abs(a.right) < 0.4) return this.keys;
+		const keys = new Set(this.keys);
+		if (a.forward > 0.4) keys.add('KeyW');
+		if (a.forward < -0.4) keys.add('KeyS');
+		if (a.right > 0.4) keys.add('KeyD');
+		if (a.right < -0.4) keys.add('KeyA');
+		return keys;
 	}
 
 	get locked() {
@@ -150,8 +171,9 @@ export class NavigatorControls {
 		const cam = this.camera;
 		cam.rotation.set(this.pitch, this.yaw, 0);
 
-		const fwd = this.axis(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']);
-		const side = this.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
+		const a = this.analog;
+		const fwd = MathUtils.clamp(this.axis(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']) + a.forward, -1, 1);
+		const side = MathUtils.clamp(this.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']) + a.right, -1, 1);
 		const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
 		const sinY = Math.sin(this.yaw);
@@ -159,7 +181,7 @@ export class NavigatorControls {
 		const target = new Vector3();
 
 		if (this.mode === 'volo') {
-			const up = this.axis(['Space', 'KeyE'], ['KeyQ', 'KeyC']);
+			const up = MathUtils.clamp(this.axis(['Space', 'KeyE'], ['KeyQ', 'KeyC']) + a.up, -1, 1);
 			const cp = Math.cos(this.pitch);
 			// avanti segue lo sguardo (anche in verticale)
 			target.set(-sinY * cp * fwd + cosY * side, Math.sin(this.pitch) * fwd + up, -cosY * cp * fwd - sinY * side);
@@ -195,7 +217,7 @@ export class NavigatorControls {
 			cam.position.z += this.velocity.z * dt;
 			if (this.collider) this.walkCollide();
 
-			if (this.grounded && this.keys.has('Space')) {
+			if (this.grounded && (this.keys.has('Space') || a.up > 0.5)) {
 				this.verticalSpeed = 4.5;
 				this.grounded = false;
 			}
