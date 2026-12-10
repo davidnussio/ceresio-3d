@@ -1,0 +1,222 @@
+// Scarica e prepara i dati swisstopo per l'area di Lugano.
+//   - swissALTI3D (2 m) da STAC  -> public/data/terrain.bin (Float32, quote LN02)
+//   - SWISSIMAGE da WMS          -> public/data/ortho/<E>_<N>.jpg (un file per km²)
+//   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in public/data/meta.json
+//   - decoder Draco di three.js   -> public/draco (servono per gli edifici 3D)
+//
+// Uso: node scripts/prepare-data.mjs [--force]
+
+import { access, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { fromArrayBuffer } from 'geotiff';
+
+// Area in LV95 (EPSG:2056), allineata al chilometro.
+const AREA = { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1099000 };
+const STEP = 4; // passo della griglia del terreno in metri
+const ORTHO_PX = 1024; // pixel per lato di ogni km² di ortofoto
+const FORCE = process.argv.includes('--force');
+
+const CACHE = '.cache';
+const OUT = 'public/data';
+
+const exists = (p) => access(p).then(() => true, () => false);
+
+async function fetchRetry(url, as = 'json', tries = 4) {
+	for (let i = 0; ; i++) {
+		try {
+			const res = await fetch(url);
+			if (!res.ok) throw new Error(`${res.status} ${url}`);
+			return as === 'json' ? await res.json() : new Uint8Array(await res.arrayBuffer());
+		} catch (err) {
+			if (i >= tries - 1) throw err;
+			await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+		}
+	}
+}
+
+async function pool(items, size, fn) {
+	let next = 0;
+	const workers = Array.from({ length: size }, async () => {
+		while (next < items.length) {
+			const i = next++;
+			await fn(items[i], i);
+		}
+	});
+	await Promise.all(workers);
+}
+
+// Formula approssimata swisstopo, usata solo per il bbox della ricerca STAC.
+function lv95ToWgs84Approx(e, n) {
+	const y = (e - 2600000) / 1e6;
+	const x = (n - 1200000) / 1e6;
+	const lon = 2.6779094 + 4.728982 * y + 0.791484 * y * x + 0.1306 * y * x * x - 0.0436 * y ** 3;
+	const lat = 16.9023892 + 3.238272 * x - 0.270978 * y * y - 0.002528 * x * x - 0.0447 * y * y * x - 0.014 * x ** 3;
+	return { lon: (lon * 100) / 36, lat: (lat * 100) / 36 };
+}
+
+const kmTiles = [];
+for (let n = AREA.n0; n < AREA.n1; n += 1000)
+	for (let e = AREA.e0; e < AREA.e1; e += 1000) kmTiles.push({ e, n });
+
+// ---------------------------------------------------------------- terreno
+async function listAltiTiles() {
+	const sw = lv95ToWgs84Approx(AREA.e0, AREA.n0);
+	const ne = lv95ToWgs84Approx(AREA.e1, AREA.n1);
+	let url = `https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items?bbox=${sw.lon},${sw.lat},${ne.lon},${ne.lat}&limit=100`;
+	const best = new Map(); // "E-N" -> { year, href }
+	while (url) {
+		const page = await fetchRetry(url);
+		for (const f of page.features) {
+			const m = f.id.match(/_(\d{4})_(\d{4})-(\d{4})$/);
+			if (!m) continue;
+			const [, year, ek, nk] = m;
+			const asset = Object.values(f.assets).find((a) => /_2_2056_5728\.tif$/.test(a.href));
+			if (!asset) continue;
+			const key = `${ek}-${nk}`;
+			if (!best.has(key) || best.get(key).year < +year) best.set(key, { year: +year, href: asset.href });
+		}
+		url = page.links?.find((l) => l.rel === 'next')?.href;
+	}
+	return best;
+}
+
+async function buildTerrain() {
+	const cols = (AREA.e1 - AREA.e0) / STEP + 1;
+	const rows = (AREA.n1 - AREA.n0) / STEP + 1;
+	const out = `${OUT}/terrain.bin`;
+	if (!FORCE && (await exists(out))) {
+		console.log('terreno: già presente');
+		return { cols, rows };
+	}
+
+	console.log('terreno: cerco i tile swissALTI3D…');
+	const available = await listAltiTiles();
+
+	// Mosaico a 2 m (centri pixel a E+1, E+3, …).
+	const RES = 2;
+	const mw = (AREA.e1 - AREA.e0) / RES;
+	const mh = (AREA.n1 - AREA.n0) / RES;
+	const mosaic = new Float32Array(mw * mh).fill(NaN);
+
+	await pool(kmTiles, 4, async ({ e, n }) => {
+		const key = `${e / 1000}-${n / 1000}`;
+		const info = available.get(key);
+		if (!info) {
+			console.warn(`  manca ${key}`);
+			return;
+		}
+		const file = `${CACHE}/alti/${key}_${info.year}.tif`;
+		let bytes;
+		if (await exists(file)) bytes = await readFile(file);
+		else {
+			bytes = await fetchRetry(info.href, 'bin');
+			await writeFile(file, bytes);
+		}
+		const tiff = await fromArrayBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+		const img = await tiff.getImage();
+		const [ox, oy] = img.getOrigin();
+		const [rx] = img.getResolution();
+		const w = img.getWidth();
+		const h = img.getHeight();
+		const [data] = await img.readRasters();
+		const nodata = img.getGDALNoData();
+		for (let j = 0; j < h; j++) {
+			const north = oy - (j + 0.5) * rx;
+			const my = Math.floor((north - AREA.n0) / RES);
+			if (my < 0 || my >= mh) continue;
+			for (let i = 0; i < w; i++) {
+				const east = ox + (i + 0.5) * rx;
+				const mx = Math.floor((east - AREA.e0) / RES);
+				if (mx < 0 || mx >= mw) continue;
+				const v = data[j * w + i];
+				if (v !== nodata && v > -1000) mosaic[my * mw + mx] = v;
+			}
+		}
+		console.log(`  ok ${key} (${info.year})`);
+	});
+
+	// Buchi (zone fuori copertura): riempiti con la media dei vicini, poi col livello del lago.
+	for (let pass = 0; pass < 50; pass++) {
+		let holes = 0;
+		const copy = mosaic.slice();
+		for (let y = 0; y < mh; y++)
+			for (let x = 0; x < mw; x++) {
+				if (!Number.isNaN(copy[y * mw + x])) continue;
+				let s = 0, c = 0;
+				for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+					const v = copy[(y + dy) * mw + (x + dx)];
+					if (x + dx >= 0 && x + dx < mw && y + dy >= 0 && y + dy < mh && !Number.isNaN(v)) { s += v; c++; }
+				}
+				if (c) mosaic[y * mw + x] = s / c;
+				else holes++;
+			}
+		if (!holes) break;
+	}
+	for (let i = 0; i < mosaic.length; i++) if (Number.isNaN(mosaic[i])) mosaic[i] = 271;
+
+	// Campionamento bilineare sui nodi della griglia (riga 0 = sud).
+	const heights = new Float32Array(cols * rows);
+	for (let r = 0; r < rows; r++) {
+		const fy = Math.min(Math.max((r * STEP) / RES - 0.5, 0), mh - 1);
+		const y0 = Math.floor(fy), y1 = Math.min(y0 + 1, mh - 1), ty = fy - y0;
+		for (let c = 0; c < cols; c++) {
+			const fx = Math.min(Math.max((c * STEP) / RES - 0.5, 0), mw - 1);
+			const x0 = Math.floor(fx), x1 = Math.min(x0 + 1, mw - 1), tx = fx - x0;
+			const a = mosaic[y0 * mw + x0] * (1 - tx) + mosaic[y0 * mw + x1] * tx;
+			const b = mosaic[y1 * mw + x0] * (1 - tx) + mosaic[y1 * mw + x1] * tx;
+			heights[r * cols + c] = a * (1 - ty) + b * ty;
+		}
+	}
+	await writeFile(out, new Uint8Array(heights.buffer));
+	console.log(`terreno: ${cols}×${rows} nodi scritti`);
+	return { cols, rows };
+}
+
+// ---------------------------------------------------------------- ortofoto
+async function buildOrtho() {
+	let done = 0;
+	await pool(kmTiles, 4, async ({ e, n }) => {
+		const file = `${OUT}/ortho/${e / 1000}_${n / 1000}.jpg`;
+		if (!FORCE && (await exists(file))) return;
+		const url =
+			'https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.swissimage' +
+			`&STYLES=&CRS=EPSG:2056&BBOX=${e},${n},${e + 1000},${n + 1000}&WIDTH=${ORTHO_PX}&HEIGHT=${ORTHO_PX}&FORMAT=image/jpeg`;
+		await writeFile(file, await fetchRetry(url, 'bin'));
+		done++;
+	});
+	console.log(`ortofoto: ${done} nuove immagini`);
+}
+
+// ---------------------------------------------------------------- REFRAME
+async function buildGeoGrid() {
+	const ALT = 500;
+	const nodes = [];
+	for (let n = AREA.n0; n <= AREA.n1; n += 1000)
+		for (let e = AREA.e0; e <= AREA.e1; e += 1000) nodes.push({ e, n });
+	const lat = new Array(nodes.length);
+	const lon = new Array(nodes.length);
+	const dh = new Array(nodes.length);
+	await pool(nodes, 4, async ({ e, n }, i) => {
+		const r = await fetchRetry(
+			`https://geodesy.geo.admin.ch/reframe/lv95towgs84?easting=${e}&northing=${n}&altitude=${ALT}&format=json`,
+		);
+		lon[i] = +r.easting;
+		lat[i] = +r.northing;
+		dh[i] = +r.altitude - ALT; // quota ellissoidica - quota LN02
+	});
+	console.log(`reframe: ${nodes.length} nodi`);
+	return { spacing: 1000, cols: (AREA.e1 - AREA.e0) / 1000 + 1, rows: (AREA.n1 - AREA.n0) / 1000 + 1, lat, lon, dh };
+}
+
+await cp('node_modules/three/examples/jsm/libs/draco/gltf', 'public/draco', { recursive: true });
+await mkdir(`${CACHE}/alti`, { recursive: true });
+await mkdir(`${OUT}/ortho`, { recursive: true });
+
+const { cols, rows } = await buildTerrain();
+await buildOrtho();
+const geo = await buildGeoGrid();
+
+await writeFile(
+	`${OUT}/meta.json`,
+	JSON.stringify({ area: AREA, step: STEP, cols, rows, orthoPx: ORTHO_PX, geo }, null, '\t'),
+);
+console.log('fatto: public/data/meta.json');
