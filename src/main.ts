@@ -16,6 +16,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { createAtmosphere } from './atmosphere';
+import { CITIES, cityUrl, currentCity } from './cities';
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
@@ -35,25 +36,37 @@ const loading = $('loading');
 const loadingText = $('loading-text');
 const status = $('status');
 
-// Punti di interesse (LV95): E, N, altezza sul terreno, yaw in gradi (0 = nord, 90 = ovest, -90 = est)
-const PLACES: Record<string, { name: string; e: number; n: number; up: number; yaw: number; pitch?: number }> = {
-	Digit1: { name: 'Palazzo Civico dal lago', e: 2717230, n: 1095640, up: 4, yaw: 10, pitch: 4 },
-	Digit2: { name: 'Lungolago dall’alto', e: 2717600, n: 1096900, up: 180, yaw: 170, pitch: -15 },
-	Digit3: { name: 'Monte San Salvatore', e: 2716920, n: 1092830, up: 30, yaw: -5, pitch: -14 },
-	Digit4: { name: 'Monte Brè', e: 2719960, n: 1096460, up: 25, yaw: 110, pitch: -14 },
-	Digit5: { name: 'Vista d’insieme', e: 2718000, n: 1091500, up: 1400, yaw: 0, pitch: -35 },
-};
+const city = currentCity();
+// Punti di interesse della città sui tasti 1 – 5
+const PLACES = Object.fromEntries(city.places.map((p, i) => [`Digit${i + 1}`, p]));
+
+/** Titolo, aiuto e selettore della città. */
+function setupCityUi() {
+	document.title = `${city.name} 3D`;
+	$('help-title').textContent = `${city.name} 3D`;
+	$('help-places').textContent = city.places.map((p) => p.short).join(' · ');
+	const picker = $('city');
+	for (const c of CITIES) {
+		const link = document.createElement('a');
+		link.textContent = c.name;
+		link.href = cityUrl(c);
+		if (c === city) link.setAttribute('aria-current', 'page');
+		picker.appendChild(link);
+	}
+}
 
 async function main() {
-	loadingText.textContent = 'Carico il modello del terreno…';
+	setupCityUi();
+	loadingText.textContent = `Carico il terreno di ${city.name}…`;
+	const dataDir = `data/${city.id}/`;
 	const [meta, buf] = await Promise.all([
-		fetch('data/meta.json').then((r) => {
-			if (!r.ok) throw new Error('Dati mancanti: esegui "pnpm prepare-data"');
+		fetch(`${dataDir}meta.json`).then((r) => {
+			if (!r.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);
 			return r.json() as Promise<Meta>;
 		}),
-		fetch('data/terrain.bin').then((r) => r.arrayBuffer()),
+		fetch(`${dataDir}terrain.bin`).then((r) => r.arrayBuffer()),
 	]);
-	const frame = new GeoFrame(meta, new Float32Array(buf));
+	const frame = new GeoFrame(meta, new Float32Array(buf), dataDir);
 
 	// L'antialiasing lo fa il buffer HDR del compositore (MSAA), non il canvas.
 	// Profondità standard, non logaritmica: quella logaritmica scrive la profondità nel fragment shader
@@ -72,7 +85,10 @@ async function main() {
 	const camera = new PerspectiveCamera(65, innerWidth / innerHeight, 0.3, 60000);
 
 	// Cielo, sole con ombre, luce ambiente e foschia
-	const atmosphere = createAtmosphere(scene, camera, renderer, { shadowMapSize: handheld ? 1024 : 2048 });
+	const atmosphere = createAtmosphere(scene, camera, renderer, {
+		shadowMapSize: handheld ? 1024 : 2048,
+		baseLevel: city.baseLevel,
+	});
 	const { lit } = atmosphere;
 
 	// Ortofoto: vista d'insieme più finestre ad alta risoluzione attorno alla camera
@@ -80,7 +96,7 @@ async function main() {
 
 	// Terreno, con livelli di dettaglio
 	const t0 = performance.now();
-	const terrain = buildTerrain(frame, renderer, lit, ortho);
+	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel);
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
 
@@ -90,11 +106,14 @@ async function main() {
 	const trees = createTrees(frame, camera, renderer, lit, ortho);
 	scene.add(trees.tiles.group, trees.group);
 
-	// Lago: nel riflesso solo gli edifici e gli alberi vicini alla camera
-	const lake = createLake(frame, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
-		withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
-	);
-	scene.add(lake.mesh);
+	// Lago (se la città ne ha uno): nel riflesso solo gli edifici e gli alberi vicini alla camera
+	const lake =
+		city.lakeLevel === undefined
+			? undefined
+			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
+					withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
+				);
+	if (lake) scene.add(lake.mesh);
 
 	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping.
 	// Senza buffer a virgola mobile (alcuni smartphone) si resta a 8 bit: niente alone sui riflessi.
@@ -117,7 +136,7 @@ async function main() {
 		const up = controls.mode === 'cammina' ? 1.7 : Math.max(agl, 60);
 		controls.teleport(e, n, up, MathUtils.radToDeg(controls.yaw), MathUtils.radToDeg(controls.pitch));
 		flash(`E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`);
-	});
+	}, city.name);
 
 	// Percorso disegnato a clic (tasto P)
 	const tourPanel = $('tour');
@@ -156,7 +175,7 @@ async function main() {
 					? '<small>pizzica per la velocità · trascina per guardarti intorno · joystick per il controllo libero</small>'
 					: '<small>Spazio pausa · rotella velocità · trascina per guardarti intorno · WASD/Esc controllo libero · P esci</small>');
 		}
-	});
+	}, city.id === 'lugano' ? 'lugano3d.percorso' : `lugano3d.percorso.${city.id}`);
 	scene.add(tour.group);
 
 	const go = (code: string) => {
@@ -192,6 +211,7 @@ async function main() {
 		{ label: '🗺 Mappa grande', action: () => pressKey('KeyM') },
 		{ label: '✏️ Disegna un percorso', action: () => pressKey('KeyP') },
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
+		...CITIES.filter((c) => c !== city).map((c) => ({ label: `🏙 Vai a ${c.name}`, action: () => location.assign(cityUrl(c)) })),
 		{ label: '❔ Aiuto', action: () => pressKey('KeyH') },
 	]);
 	touch.whenEnabled(() => {
@@ -240,7 +260,7 @@ async function main() {
 		controls.analog.up = touch.vertical;
 		if (tour.active) tour.update(dt);
 		else controls.update(dt);
-		lake.update(dt);
+		lake?.update(dt);
 		terrain.update(camera, innerHeight);
 		atmosphere.update(dt);
 		buildings.update();

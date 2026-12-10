@@ -1,23 +1,31 @@
-// Scarica e prepara i dati swisstopo per l'area di Lugano.
-//   - swissALTI3D (2 m) da STAC  -> public/data/terrain.bin (Float32, quote LN02)
-//   - SWISSIMAGE da WMS          -> public/data/ortho/<E>_<N>.jpg (un file per km²)
-//   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in public/data/meta.json
-//   - swissNAMES3D (toponimi)     -> public/data/names.json
-//   - decoder Draco di three.js   -> public/draco (servono per gli edifici 3D)
+// Scarica e prepara i dati swisstopo per ogni città, in public/data/<città>/:
+//   - swissALTI3D (2 m) da STAC  -> terrain.bin (Float32, quote LN02)
+//   - SWISSIMAGE da WMS          -> ortho/<E>_<N>.jpg (un file per km²)
+//   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in meta.json
+//   - swissNAMES3D (toponimi)     -> names.json
+// più i decoder Draco di three.js in public/draco (servono per gli edifici 3D).
 //
-// Uso: node scripts/prepare-data.mjs [--force]
+// Uso: node scripts/prepare-data.mjs [--force] [lugano bellinzona …]   (senza nomi: tutte)
 
 import { access, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 
-// Area in LV95 (EPSG:2056), allineata al chilometro.
-const AREA = { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1099000 };
+// Area di ogni città in LV95 (EPSG:2056), allineata al chilometro.
+// Il resto della configurazione (lago, luoghi) è in src/cities.ts.
+const CITIES = {
+	lugano: { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1099000 },
+	bellinzona: { e0: 2718000, e1: 2726000, n0: 1113000, n1: 1120000 },
+};
 const STEP = 4; // passo della griglia del terreno in metri
 const ORTHO_PX = 1024; // pixel per lato di ogni km² di ortofoto
-const FORCE = process.argv.includes('--force');
+const args = process.argv.slice(2);
+const FORCE = args.includes('--force');
+const chosen = args.filter((a) => !a.startsWith('-'));
+for (const id of chosen) if (!CITIES[id]) throw new Error(`Città sconosciuta: ${id} (disponibili: ${Object.keys(CITIES).join(', ')})`);
 
 const CACHE = '.cache';
-const OUT = 'public/data';
+// Città in lavorazione: le funzioni qui sotto leggono AREA, OUT e kmTiles.
+let AREA, OUT, kmTiles;
 
 const exists = (p) => access(p).then(() => true, () => false);
 
@@ -54,9 +62,6 @@ function lv95ToWgs84Approx(e, n) {
 	return { lon: (lon * 100) / 36, lat: (lat * 100) / 36 };
 }
 
-const kmTiles = [];
-for (let n = AREA.n0; n < AREA.n1; n += 1000)
-	for (let e = AREA.e0; e < AREA.e1; e += 1000) kmTiles.push({ e, n });
 
 // ---------------------------------------------------------------- terreno
 async function listAltiTiles() {
@@ -135,7 +140,7 @@ async function buildTerrain() {
 		console.log(`  ok ${key} (${info.year})`);
 	});
 
-	// Buchi (zone fuori copertura): riempiti con la media dei vicini, poi col livello del lago.
+	// Buchi (zone fuori copertura): riempiti con la media dei vicini, poi con una quota fissa.
 	for (let pass = 0; pass < 50; pass++) {
 		let holes = 0;
 		const copy = mosaic.slice();
@@ -327,15 +332,24 @@ async function buildNames(cols) {
 
 await cp('node_modules/three/examples/jsm/libs/draco/gltf', 'public/draco', { recursive: true });
 await mkdir(`${CACHE}/alti`, { recursive: true });
-await mkdir(`${OUT}/ortho`, { recursive: true });
 
-const { cols, rows } = await buildTerrain();
-await buildOrtho();
-const geo = await buildGeoGrid();
-await buildNames(cols);
+for (const id of chosen.length ? chosen : Object.keys(CITIES)) {
+	console.log(`\n== ${id}`);
+	AREA = CITIES[id];
+	OUT = `public/data/${id}`;
+	kmTiles = [];
+	for (let n = AREA.n0; n < AREA.n1; n += 1000)
+		for (let e = AREA.e0; e < AREA.e1; e += 1000) kmTiles.push({ e, n });
+	await mkdir(`${OUT}/ortho`, { recursive: true });
 
-await writeFile(
-	`${OUT}/meta.json`,
-	JSON.stringify({ area: AREA, step: STEP, cols, rows, orthoPx: ORTHO_PX, geo }, null, '\t'),
-);
-console.log('fatto: public/data/meta.json');
+	const { cols, rows } = await buildTerrain();
+	await buildOrtho();
+	const geo = await buildGeoGrid();
+	await buildNames(cols);
+
+	await writeFile(
+		`${OUT}/meta.json`,
+		JSON.stringify({ area: AREA, step: STEP, cols, rows, orthoPx: ORTHO_PX, geo }, null, '\t'),
+	);
+	console.log(`fatto: ${OUT}/meta.json`);
+}

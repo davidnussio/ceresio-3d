@@ -4,7 +4,7 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 		<meta name="theme-color" content="#1b2530" />
-		<title>Lugano 3D</title>
+		<title>Ticino 3D</title>
 	</head>
 	<body>
 		<div id="app"></div>
@@ -13,7 +13,7 @@
 		<div id="status"></div>
 		<div id="tour"><div id="tour-info"></div><div id="tour-actions"></div></div>
 		<aside id="help">
-			<h1>Lugano 3D</h1>
+			<h1 id="help-title">Ticino 3D</h1>
 			<dl class="touch-only">
 				<dt>Joystick</dt><dd>muoviti (poco spinto: piano)</dd>
 				<dt>Un dito</dt><dd>guarda intorno</dd>
@@ -32,13 +32,14 @@
 				<dt>G</dt><dd>volo / cammina</dd>
 				<dt>N</dt><dd>collisione edifici sì / no</dd>
 				<dt>B</dt><dd>mostra / nascondi edifici</dd>
-				<dt>1 – 5</dt><dd>Dal lago · Lungolago · San Salvatore · Brè · Panorama</dd>
+				<dt>1 – 5</dt><dd id="help-places"></dd>
 				<dt>P</dt><dd>disegna un percorso dall'alto e percorrilo</dd>
 				<dt>M</dt><dd>mappa grande (clic per spostarti)</dd>
 				<dt>H</dt><dd>nascondi questo aiuto</dd>
 			</dl>
 			<p class="credits">Dati © swisstopo: swissALTI3D, SWISSIMAGE, swissBUILDINGS3D, swissNAMES3D</p>
 		</aside>
+		<nav id="city" aria-label="Città"></nav>
 		<div id="loading"><div id="loading-text">Avvio…</div></div>
 		<script type="module" src="/src/main.ts"></script>
 	</body>

@@ -12,13 +12,6 @@ import {
 import { Water } from 'three/examples/jsm/objects/Water.js';
 import type { GeoFrame } from './geo';
 
-/**
- * Quota della superficie dell'acqua (LN02). In swissALTI3D il Ceresio è piatto a
- * 270.5 m e le rive partono da circa 271.2 m: l'acqua sta in mezzo, così copre il lago
- * e il terreno più alto la nasconde da solo, senza bisogno di una maschera.
- */
-export const LAKE_LEVEL = 270.75;
-
 /** Normal map ripetibile: somma di onde con vettori d'onda interi sul toro. */
 function makeWaterNormals(size = 512): DataTexture {
 	const waves: { kx: number; ky: number; a: number; p: number }[] = [];
@@ -68,6 +61,8 @@ function makeWaterNormals(size = 512): DataTexture {
  */
 export function createLake(
 	frame: GeoFrame,
+	/** Quota LN02 della superficie dell'acqua (vedi `City.lakeLevel`). */
+	level: number,
 	sunDirection: Vector3,
 	fog: boolean,
 	maxAnisotropy = 8,
@@ -79,13 +74,13 @@ export function createLake(
 	const cols = (area.e1 - area.e0) / SPACING + 1;
 	const rows = (area.n1 - area.n0) / SPACING + 1;
 
-	const center = frame.toLocal(frame.centerE, frame.centerN, LAKE_LEVEL, new Vector3());
+	const center = frame.toLocal(frame.centerE, frame.centerN, level, new Vector3());
 	const p = new Vector3();
 	const pos = new Float32Array(cols * rows * 3);
 	const uv = new Float32Array(cols * rows * 2);
 	for (let r = 0; r < rows; r++)
 		for (let c = 0; c < cols; c++) {
-			frame.toLocal(area.e0 + c * SPACING, area.n0 + r * SPACING, LAKE_LEVEL, p);
+			frame.toLocal(area.e0 + c * SPACING, area.n0 + r * SPACING, level, p);
 			const i = r * cols + c;
 			// la mesh è ruotata di -90° su X (come richiede Water): (x, y, z) -> (x, -z, y - y0)
 			pos.set([p.x, -p.z, p.y - center.y], i * 3);

@@ -33,11 +33,13 @@ function ecef(latDeg: number, lonDeg: number, h: number): [number, number, numbe
 export class GeoFrame {
 	readonly meta: Meta;
 	readonly heights: Float32Array;
+	/** Cartella dei dati della città, con la barra finale (es. "data/lugano/"). */
+	readonly dataDir: string;
 	/** Matrice ECEF -> locale, da applicare ai tileset 3D Tiles. */
 	readonly ecefToLocal = new Matrix4();
 	readonly centerE: number;
 	readonly centerN: number;
-	/** Ondulazione al centro: quota ellissoidica - quota LN02 (circa 50 m a Lugano). */
+	/** Ondulazione al centro: quota ellissoidica - quota LN02 (circa 50 m in Ticino). */
 	readonly geoidOffset: number;
 
 	private origin: [number, number, number];
@@ -47,9 +49,10 @@ export class GeoFrame {
 	private inv = [0, 0, 0, 0]; // affine locale (x,z) -> (dE,dN)
 	private p0 = new Vector3();
 
-	constructor(meta: Meta, heights: Float32Array) {
+	constructor(meta: Meta, heights: Float32Array, dataDir: string) {
 		this.meta = meta;
 		this.heights = heights;
+		this.dataDir = dataDir;
 		const { area } = meta;
 		this.centerE = (area.e0 + area.e1) / 2;
 		this.centerN = (area.n0 + area.n1) / 2;

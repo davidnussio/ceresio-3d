@@ -15,7 +15,6 @@ import {
 import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
 import { ORTHO_GLSL, type Ortho } from './ortho';
-import { LAKE_LEVEL } from './water';
 
 /**
  * Livelli di dettaglio del terreno: passo della griglia in metri (multipli del passo
@@ -77,7 +76,8 @@ function makeIndex(k: number) {
 	return new BufferAttribute(total > 65535 ? new Uint32Array(out) : new Uint16Array(out), 1);
 }
 
-export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit, ortho: Ortho) {
+/** `lakeLevel`: quota dell'acqua; il terreno piatto appena sotto è il fondale (vedi LAKE_BED_DROP). */
+export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit, ortho: Ortho, lakeLevel = -Infinity) {
 	const { area, step, cols, rows } = frame.meta;
 	const group = new Group();
 	group.name = 'terrain';
@@ -154,7 +154,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 						diffuseColor.rgb *= 1.0 + ( grain - 0.5 ) * 0.4 * ( 1.0 - smoothstep( 6.0, 80.0, length( vViewPosition ) ) );`,
 					);
 			});
-			loader.load(`data/ortho/${e / 1000}_${n / 1000}.jpg`, (tex) => {
+			loader.load(`${frame.dataDir}ortho/${e / 1000}_${n / 1000}.jpg`, (tex) => {
 				tex.colorSpace = SRGBColorSpace;
 				tex.anisotropy = anisotropy;
 				mat.map = tex;
@@ -212,7 +212,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 						const r = r0 + j * m;
 						const v = j * side + i;
 						const height = H(c, r);
-						local(e + i * s, n + j * s, height < LAKE_LEVEL - 0.15 ? height - LAKE_BED_DROP : height, pos, v * 3);
+						local(e + i * s, n + j * s, height < lakeLevel - 0.15 ? height - LAKE_BED_DROP : height, pos, v * 3);
 						// normale dalla griglia piena: i livelli grossolani conservano il rilievo nella luce
 						const dE = (H(c + 1, r) - H(c - 1, r)) / (2 * step);
 						const dN = (H(c, r + 1) - H(c, r - 1)) / (2 * step);

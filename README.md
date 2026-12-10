@@ -1,8 +1,24 @@
 # Lugano 3D
 
-Navigatore 3D di Lugano con three.js e dati swisstopo.
+Navigatore 3D di città ticinesi con three.js e dati swisstopo: oggi Lugano e Bellinzona.
 
-- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km in LV95 (E 2714–2722, N 1092–1099)
+## Città
+
+| Città | Indirizzo | Area LV95 (8 × 7 km) | Lago |
+| --- | --- | --- | --- |
+| Lugano | `?citta=lugano` (predefinita) | E 2714–2722, N 1092–1099 | Ceresio a 270.75 m |
+| Bellinzona | `?citta=bellinzona` | E 2718–2726, N 1113–1120 | nessuno |
+
+Si cambia città dal selettore in alto a destra o, sul touch, dal menu ☰: la pagina si ricarica con
+l'altra città. Ogni città ha i suoi dati in `public/data/<città>/` e il suo percorso salvato nel browser.
+
+Per aggiungere una città: l'area va in `CITIES` in `scripts/prepare-data.mjs` (allineata al km), il resto
+in `src/cities.ts` (nome, quota del lago se c'è, quota del fondovalle per la foschia, cinque punti di
+interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
+
+## Dati
+
+- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per città
 - **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km², più i tile WMTS a 50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
 - **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming, con tetti presi dalla foto aerea e facciate con finestre
@@ -16,12 +32,12 @@ Navigatore 3D di Lugano con three.js e dati swisstopo.
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~35 MB in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~35 MB per città in public/data)
 pnpm dev
 ```
 
-`pnpm prepare-data -- --force` rigenera tutto. Area, passo della griglia e risoluzione dell'ortofoto
-sono in cima a `scripts/prepare-data.mjs`.
+`pnpm prepare-data bellinzona` prepara una sola città, `pnpm prepare-data -- --force` rigenera tutto.
+Aree, passo della griglia e risoluzione dell'ortofoto sono in cima a `scripts/prepare-data.mjs`.
 
 ## Pubblicazione su GitHub Pages
 
@@ -47,7 +63,7 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | G | volo / cammina |
 | N | collisione con gli edifici sì / no |
 | B | mostra / nascondi edifici |
-| 1 – 5 | punti di interesse |
+| 1 – 5 | punti di interesse della città |
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
 | H | mostra / nascondi aiuto |
@@ -62,7 +78,7 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, aiuto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, altra città, aiuto |
 | Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
 
 Il disegno del percorso ha i suoi pulsanti (togli, svuota, piedi / drone, parti, esci). Sui dispositivi touch la
@@ -78,7 +94,7 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   di 1 km calcolata con il servizio REFRAME di swisstopo e interpolata, così terreno e 3D Tiles (ECEF)
   combaciano.
 - I 3D Tiles di geo.admin.ch hanno la quota LN02 al posto di quella ellissoidica: il gruppo degli
-  edifici è alzato dell'ondulazione del geoide (circa 50.4 m a Lugano).
+  edifici è alzato dell'ondulazione del geoide (circa 50.4 m a Lugano), letta dalla griglia REFRAME di ogni città.
 - Collisione con gli edifici: BVH (three-mesh-bvh) costruito al primo uso sui mesh dei tile in cache.
   In volo la camera è una sfera di 1.5 m con sotto-passi per non attraversare i muri; a piedi due sfere
   da 0.35 m più un raggio verso il basso, così si salgono gradini fino a 50 cm e si può stare sui tetti.
@@ -97,7 +113,7 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   di 1 m, oltre 2 km di 4 m (circa un pixel a quelle distanze), oltre 7 km il tile è nascosto. Le versioni
   ridotte si costruiscono solo quando servono, con un budget di 5 ms per frame. Dal Monte Brè gli edifici
   passano da 2.5 a 0.37 milioni di triangoli. La collisione usa sempre il mesh completo.
-- Il lago è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
+- Il lago (solo dove la città ne ha uno, `lakeLevel` in `src/cities.ts`) è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
   rive partono da circa 271.2 m, quindi il terreno nasconde l'acqua da solo senza maschera. La griglia
   segue la curvatura terrestre e le increspature si attenuano con la distanza per evitare ripetizioni.
   Nel riflesso entrano solo gli edifici entro 600 m dalla camera: sono la parte più costosa da ridisegnare.

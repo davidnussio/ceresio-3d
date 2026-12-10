@@ -40,10 +40,9 @@ const CASCADES = [70, 280, 1100, 5200];
 const SHADOW_MAP = 2048; // px per cascata; sui dispositivi touch la metà
 const LIGHT_FAR = 14000;
 
-/** Foschia: densità (1/m) a quota lago e altezza di scala (m) con cui si dirada salendo. */
+/** Foschia: densità (1/m) al fondovalle e altezza di scala (m) con cui si dirada salendo. */
 const HAZE_DENSITY = 7e-5;
 const HAZE_SCALE_HEIGHT = 1100;
-const LAKE_Y = 270;
 
 export type ShaderPatch = (shader: WebGLProgramParametersWithUniforms) => void;
 /** Prepara un materiale illuminato: ombre a cascata più, se serve, una modifica allo shader. */
@@ -75,7 +74,8 @@ export function createAtmosphere(
 	scene: Scene,
 	camera: PerspectiveCamera,
 	renderer: WebGLRenderer,
-	{ shadowMapSize = SHADOW_MAP } = {},
+	/** baseLevel: quota del fondovalle (lago a Lugano), dove la foschia ha densità HAZE_DENSITY. */
+	{ shadowMapSize = SHADOW_MAP, baseLevel = 270 } = {},
 ) {
 	const az = MathUtils.degToRad(SUN_AZIMUTH);
 	const el = MathUtils.degToRad(SUN_ELEVATION);
@@ -154,7 +154,7 @@ export function createAtmosphere(
 	// spessore ottico lungo il raggio in un'atmosfera che si dirada in modo esponenziale con la quota
 	float fogK = fogRay.y / fogFar;
 	float fogPath = abs( fogK ) > 1e-6 ? ( 1.0 - exp( - fogK * fogDist ) ) / fogK : fogDist;
-	float fogT = exp( - fogNear * exp( - ( cameraPosition.y - ${LAKE_Y.toFixed(1)} ) / fogFar ) * fogPath );
+	float fogT = exp( - fogNear * exp( - ( cameraPosition.y - ${baseLevel.toFixed(1)} ) / fogFar ) * fogPath );
 	float fogSun = pow( max( dot( fogRay, ${sunGlsl} ), 0.0 ), 8.0 );
 	gl_FragColor.rgb = mix( mix( fogColor, ${glslVec3(hazeSun)}, fogSun ), gl_FragColor.rgb, fogT );
 #endif`;

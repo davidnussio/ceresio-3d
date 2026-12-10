@@ -45,6 +45,8 @@ export class Minimap {
 		private camera: PerspectiveCamera,
 		private controls: NavigatorControls,
 		private onTeleport?: (e: number, n: number) => void,
+		/** Nome del paese da scrivere più grande (la città scelta). */
+		private mainPlace = '',
 	) {
 		const { area } = frame.meta;
 		const wKm = (area.e1 - area.e0) / 1000;
@@ -67,10 +69,10 @@ export class Minimap {
 					);
 					this.last = 0; // ridisegna subito
 				};
-				img.src = `data/ortho/${e / 1000}_${n / 1000}.jpg`;
+				img.src = `${frame.dataDir}ortho/${e / 1000}_${n / 1000}.jpg`;
 			}
 
-		fetch('data/names.json')
+		fetch(`${frame.dataDir}names.json`)
 			.then((r) => (r.ok ? r.json() : []))
 			.then((names: PlaceName[]) => {
 				this.names = names;
@@ -181,7 +183,7 @@ export class Minimap {
 			const [x, y] = toPx(place.e, place.n);
 			if (x < -50 * s || x > W + 50 * s || y < -20 * s || y > H + 20 * s) continue;
 			const style = NAME_STYLE[place.kind];
-			const size = place.kind === 'paese' && place.name === 'Lugano' ? 1.25 : 1;
+			const size = place.kind === 'paese' && place.name === this.mainPlace ? 1.25 : 1;
 			ctx.font = style.font.replace(/([\d.]+)px/, (_, v) => `${+v * s * size}px`) + ' system-ui, sans-serif';
 			const text = place.kind === 'vetta' && place.h ? `${place.name} ${place.h}` : place.name;
 			const tw = ctx.measureText(text).width;

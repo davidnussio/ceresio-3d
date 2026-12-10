@@ -21,7 +21,6 @@ import type { GeoFrame } from './geo';
 export type TourStyle = 'piedi' | 'drone';
 type State = 'off' | 'drawing' | 'running' | 'paused';
 
-const STORAGE_KEY = 'lugano3d.percorso';
 const EYE = 1.7;
 const DRONE_HEIGHT = 80;
 const STYLES: Record<TourStyle, { speed: number; lookAhead: number; label: string }> = {
@@ -66,6 +65,8 @@ export class PathTour {
 		private collider: BuildingCollider,
 		private onMessage: (text: string) => void,
 		private onChange: () => void,
+		/** Chiave del percorso salvato nel browser: uno per città. */
+		private storageKey: string,
 	) {
 		// sempre sopra a terreno ed edifici, per vederlo anche dietro i palazzi
 		// linea spessa in pixel (le linee WebGL normali sono larghe 1 px)
@@ -96,7 +97,7 @@ export class PathTour {
 		this.overview.set(c.x, c.y + 300 + h, c.z);
 
 		try {
-			const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+			const stored = JSON.parse(localStorage.getItem(this.storageKey) ?? 'null');
 			if (Array.isArray(stored?.points)) this.points = stored.points;
 			if (stored?.style in STYLES) this.style = stored.style;
 		} catch {
@@ -323,7 +324,7 @@ export class PathTour {
 	// ------------------------------------------------------------ curva
 
 	private save() {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify({ points: this.points, style: this.style }));
+		localStorage.setItem(this.storageKey, JSON.stringify({ points: this.points, style: this.style }));
 	}
 
 	private rebuild() {
