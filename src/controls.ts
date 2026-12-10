@@ -10,15 +10,52 @@ const STEP_HEIGHT = 0.5; // gradino massimo superabile camminando
 const WALK_RADIUS = 0.35;
 const FLY_RADIUS = 1.5;
 
+// Volo: la velocità segue l'altezza dal suolo, così vicino a terra ci si muove piano e con
+// precisione e in quota si copre strada. A CRUISE_HEIGHT vale la velocità di base.
+const CRUISE_HEIGHT = 150;
+const MIN_HEIGHT_FACTOR = 0.12;
+const MAX_HEIGHT_FACTOR = 3;
+const FAST = 4; // moltiplicatore con Shift
+// Si parte dolcemente e ci si ferma in fretta (costanti in 1/s).
+const ACCELERATE = 2.5;
+const BRAKE = 6;
+
+// Rotella: al massimo WHEEL_RATE scatti al secondo, con una piccola riserva per i primi.
+const WHEEL_RATE = 5;
+const WHEEL_BURST = 2;
+let wheelBudget = WHEEL_BURST;
+let wheelTime = 0;
+
+/**
+ * Traduce un evento della rotella in "scatti" (positivo = avanti / più veloce), uguali per
+ * mouse e trackpad. Un trackpad manda decine di eventi per gesto, più quelli dell'inerzia:
+ * contarli come scatti di rotella farebbe schizzare la velocità di centinaia di volte.
+ * Qui contano in proporzione allo spostamento, e in ogni caso c'è un tetto al secondo.
+ */
+export function wheelSteps(e: WheelEvent): number {
+	const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+	let steps: number;
+	if (e.ctrlKey) steps = -e.deltaY / 12; // pizzico sul trackpad: rotella con ctrlKey e valori piccoli
+	else if (e.deltaMode !== 0 || (legacy && legacy % 120 === 0)) steps = -Math.sign(e.deltaY); // rotella a scatti
+	else steps = -e.deltaY / 200; // scorrimento a due dita, in pixel
+	steps = MathUtils.clamp(steps, -1, 1);
+
+	wheelBudget = Math.min(WHEEL_BURST, wheelBudget + ((e.timeStamp - wheelTime) / 1000) * WHEEL_RATE);
+	wheelTime = e.timeStamp;
+	const used = Math.min(Math.abs(steps), wheelBudget);
+	wheelBudget -= used;
+	return Math.sign(steps) * used;
+}
+
 /**
  * Controlli stile videogioco:
  *   clic = cattura mouse (Esc per liberarlo), oppure trascina per guardare
  *   WASD / frecce = muoversi, Spazio/E = su, Q/C = giù, Shift = veloce
- *   rotella = velocità, G = volo/cammina, N = attraversa edifici
+ *   rotella, due dita o pizzico = velocità, G = volo/cammina, N = attraversa edifici
  */
 export class NavigatorControls {
 	mode: Mode = 'volo';
-	baseSpeed = 80; // m/s in volo
+	baseSpeed = 50; // m/s in volo a CRUISE_HEIGHT dal suolo
 	yaw = 0;
 	pitch = 0;
 	readonly velocity = new Vector3();
@@ -72,7 +109,7 @@ export class NavigatorControls {
 			(e) => {
 				e.preventDefault();
 				if (!this.enabled) return;
-				this.baseSpeed = MathUtils.clamp(this.baseSpeed * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 2, 2000);
+				this.baseSpeed = MathUtils.clamp(this.baseSpeed * 1.15 ** wheelSteps(e), 2, 600);
 			},
 			{ passive: false },
 		);
@@ -127,8 +164,11 @@ export class NavigatorControls {
 			// avanti segue lo sguardo (anche in verticale)
 			target.set(-sinY * cp * fwd + cosY * side, Math.sin(this.pitch) * fwd + up, -cosY * cp * fwd - sinY * side);
 			if (target.lengthSq() > 1) target.normalize();
-			target.multiplyScalar(this.baseSpeed * (fast ? 5 : 1));
-			this.velocity.lerp(target, 1 - Math.exp(-dt * 6));
+			const height = cam.position.y - this.frame.groundY(cam.position.x, cam.position.z);
+			const byHeight = MathUtils.clamp(height / CRUISE_HEIGHT, MIN_HEIGHT_FACTOR, MAX_HEIGHT_FACTOR);
+			target.multiplyScalar(this.baseSpeed * byHeight * (fast ? FAST : 1));
+			const rate = target.lengthSq() > this.velocity.lengthSq() ? ACCELERATE : BRAKE;
+			this.velocity.lerp(target, 1 - Math.exp(-dt * rate));
 			// sotto-passi più corti del raggio, per non attraversare i muri ad alta velocità
 			const dist = this.velocity.length() * dt;
 			const steps = Math.max(1, Math.ceil(dist / (FLY_RADIUS * 0.5)));

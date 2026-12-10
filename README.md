@@ -32,7 +32,7 @@ sono in cima a `scripts/prepare-data.mjs`.
 | W A S D / frecce | muoviti |
 | Spazio · E / Q · C | sali / scendi (in modalità cammina Spazio salta) |
 | Shift | veloce |
-| Rotella | velocità di volo |
+| Rotella · due dita o pizzico sul trackpad | velocità di volo |
 | G | volo / cammina |
 | N | collisione con gli edifici sì / no |
 | B | mostra / nascondi edifici |
@@ -40,6 +40,10 @@ sono in cima a `scripts/prepare-data.mjs`.
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
 | H | mostra / nascondi aiuto |
+
+In volo la velocità segue l'altezza dal suolo: vale quella di base a 150 m, scende fino a un ottavo vicino a
+terra e sale fino al triplo in quota. Si parte dolcemente e ci si ferma in fretta. La rotella e il trackpad
+cambiano la velocità di base in proporzione al gesto, con un tetto di cinque scatti (15% l'uno) al secondo.
 
 ## Note tecniche
 

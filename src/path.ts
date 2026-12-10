@@ -15,7 +15,7 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { BuildingCollider } from './collision';
-import type { NavigatorControls } from './controls';
+import { type NavigatorControls, wheelSteps } from './controls';
 import type { GeoFrame } from './geo';
 
 export type TourStyle = 'piedi' | 'drone';
@@ -119,12 +119,12 @@ export class PathTour {
 			(e) => {
 				if (this.state === 'drawing') {
 					// zoom in modalità disegno
-					const f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
+					const f = 1.15 ** -wheelSteps(e);
 					const ground = this.frame.groundY(camera.position.x, camera.position.z);
 					const agl = MathUtils.clamp((camera.position.y - ground) * f, 150, this.overview.y - ground);
 					camera.position.y = ground + agl;
 				} else if (this.state === 'running' || this.state === 'paused') {
-					this.speedFactor = MathUtils.clamp(this.speedFactor * (e.deltaY > 0 ? 1 / 1.25 : 1.25), 0.25, 40);
+					this.speedFactor = MathUtils.clamp(this.speedFactor * 1.25 ** wheelSteps(e), 0.25, 40);
 					this.onChange();
 				}
 			},
