@@ -23,6 +23,22 @@
         "--bypass-lock"
       ],
       "port": 5174
+    },
+    {
+      "name": "lugano-3d-pages",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "exec",
+        "vite",
+        "preview",
+        "--base",
+        "/ceresio-3d/",
+        "--port",
+        "5180",
+        "--strictPort"
+      ],
+      "port": 5180,
+      "url": "http://localhost:5180"
     }
   ]
 }

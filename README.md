@@ -23,6 +23,17 @@ pnpm dev
 `pnpm prepare-data -- --force` rigenera tutto. Area, passo della griglia e risoluzione dell'ortofoto
 sono in cima a `scripts/prepare-data.mjs`.
 
+## Pubblicazione su GitHub Pages
+
+`.github/workflows/pages.yml` pubblica il sito a ogni push su `main`: scarica i dati swisstopo (in cache tra un
+deploy e l'altro), esegue `pnpm build` e carica `dist` su Pages. La build usa percorsi relativi (`--base ./`),
+quindi funziona con qualsiasi nome di repository. Nelle impostazioni del repository, sotto Pages, la sorgente
+deve essere "GitHub Actions". Per provare la build in locale sotto un sottopercorso come su Pages:
+
+```bash
+pnpm build && pnpm exec vite preview --base /ceresio-3d/
+```
+
 ## Comandi
 
 | Tasto | Azione |
