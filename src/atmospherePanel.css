@@ -1,0 +1,55 @@
+/* Tasto e pannello «Luce e meteo» (src/atmospherePanel.ts) */
+#sky-toggle {
+	position: fixed; z-index: 4; top: 60px; right: 16px; width: 40px; height: 40px; padding: 0;
+	font: inherit; font-size: 20px; line-height: 1; color: #f4f6f8; border: 0; border-radius: 50%; cursor: pointer;
+	background: rgb(18 24 32 / 0.62); backdrop-filter: blur(8px); -webkit-tap-highlight-color: transparent;
+}
+#sky-toggle:hover { background: rgb(18 24 32 / 0.8); }
+#sky-toggle[aria-expanded='true'] { background: rgb(255 176 32 / 0.85); }
+/* H nasconde le informazioni: via anche il tasto. Sul touch il pannello si apre dal menu ☰. */
+body.no-info #sky-toggle, body.touch #sky-toggle { display: none; }
+
+#sky-panel {
+	position: fixed; z-index: 4; top: 108px; right: 16px; width: 300px; box-sizing: border-box;
+	max-height: calc(100dvh - 124px); overflow-y: auto; padding: 10px 14px 12px;
+	display: flex; flex-direction: column; gap: 4px;
+	border-radius: 10px; background: rgb(18 24 32 / 0.72); backdrop-filter: blur(8px);
+	font-size: 13px; line-height: 1.45;
+}
+#sky-panel[hidden] { display: none; }
+#sky-panel header { display: flex; align-items: center; justify-content: space-between; }
+#sky-panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+
+#sky-panel button {
+	font: inherit; color: #f4f6f8; border: 0; border-radius: 9px; cursor: pointer;
+	min-height: 36px; padding: 6px 10px; white-space: nowrap;
+	background: rgb(255 255 255 / 0.14); -webkit-tap-highlight-color: transparent;
+}
+#sky-panel button:hover { background: rgb(255 255 255 / 0.24); }
+#sky-panel button:active { background: rgb(255 176 32 / 0.6); }
+#sky-panel button[aria-pressed='true'] { background: rgb(255 176 32 / 0.85); }
+#sky-panel .close { min-width: 36px; margin-right: -6px; background: transparent; }
+
+#sky-panel .weather { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; margin: 4px 0 6px; }
+#sky-panel .weather button { padding: 0; font-size: 19px; border-radius: 3px; }
+#sky-panel .weather button:first-child { border-radius: 9px 3px 3px 9px; }
+#sky-panel .weather button:last-child { border-radius: 3px 9px 9px 3px; }
+
+#sky-panel .row { display: grid; grid-template-columns: 54px minmax(0, 1fr) 68px; align-items: center; gap: 10px; min-height: 32px; }
+#sky-panel .row span { font-weight: 600; color: #ffd98a; }
+#sky-panel .row output { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#sky-panel input[type='range'] { width: 100%; min-width: 0; height: 28px; margin: 0; accent-color: #ffb020; cursor: pointer; }
+
+#sky-panel footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; margin-top: 6px; }
+#sky-panel footer p { flex: 1 1 150px; min-width: 0; margin: 0; font-size: 12px; opacity: 0.75; }
+
+/* ------------------------------------------------------------ touch */
+body.touch #sky-panel {
+	z-index: 5; right: auto;
+	top: calc(64px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
+	width: min(340px, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+	max-height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+body.touch #sky-panel button { min-width: 44px; min-height: 44px; }
+body.touch #sky-panel .row { min-height: 44px; }
+body.touch #sky-panel input[type='range'] { height: 44px; }

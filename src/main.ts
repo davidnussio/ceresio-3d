@@ -16,6 +16,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { createAtmosphere } from './atmosphere';
+import { createAtmospherePanel } from './atmospherePanel';
 import { CITIES, cityUrl, currentCity } from './cities';
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
@@ -113,7 +114,13 @@ async function main() {
 			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
 					withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
 				);
-	if (lake) scene.add(lake.mesh);
+	if (lake) {
+		scene.add(lake.mesh);
+		atmosphere.bindWater(lake.mesh.material.uniforms);
+	}
+
+	// Pannello per ora del giorno, meteo e foschia (tasto L)
+	const skyPanel = createAtmospherePanel(atmosphere);
 
 	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping.
 	// Senza buffer a virgola mobile (alcuni smartphone) si resta a 8 bit: niente alone sui riflessi.
@@ -211,6 +218,7 @@ async function main() {
 		{ label: '🗺 Mappa grande', action: () => pressKey('KeyM') },
 		{ label: '✏️ Disegna un percorso', action: () => pressKey('KeyP') },
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
+		{ label: '🌤 Luce e meteo', action: () => skyPanel.toggle() },
 		...CITIES.filter((c) => c !== city).map((c) => ({ label: `🏙 Vai a ${c.name}`, action: () => location.assign(cityUrl(c)) })),
 		{ label: '❔ Aiuto', action: () => pressKey('KeyH') },
 	]);

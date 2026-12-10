@@ -66,6 +66,7 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | 1 – 5 | punti di interesse della città |
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
+| L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
 | H | mostra / nascondi aiuto |
 
 ### Smartphone e tablet
@@ -78,7 +79,7 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, altra città, aiuto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, luce e meteo, altra città, aiuto |
 | Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
 
 Il disegno del percorso ha i suoi pulsanti (togli, svuota, piedi / drone, parti, esci). Sui dispositivi touch la
@@ -125,10 +126,20 @@ Dati © swisstopo.
 - **Sole e ombre** (`src/atmosphere.ts`): il sole sta a sud-est, dove stava durante il volo dell'ortofoto, così le
   ombre calcolate cadono dalla stessa parte di quelle già presenti nella foto. Le ombre usano quattro cascate
   (70 m, 280 m, 1.1 km e 5.2 km dalla camera); le due più lontane si ridisegnano a turno.
+- **Luce e meteo** (`src/atmospherePanel.ts`, tasto L): ora del giorno e mese spostano il sole sul suo percorso
+  vero a 46° nord; verso l'orizzonte la luce si arrossa e cala, di notte resta una luna fissa a sud-sud-ovest e
+  l'esposizione si alza come fa l'occhio. Il meteo (sereno, variabile, coperto, pioggia, nebbia) regola nuvole,
+  luce diretta, grigio del cielo e altezza della foschia; la nebbia è foschia fitta che resta nel fondovalle, la
+  pioggia (`src/rain.ts`) sono scie in un riquadro di 40 m che segue la camera. Foschia e nuvole hanno un cursore
+  proprio. Le scelte restano in `localStorage`; «Predefinito» torna alle 11:35 di aprile, la luce dell'ortofoto.
+  Le ombre già presenti nella foto restano dove sono: a un'altra ora quelle calcolate cadono altrove.
 - **Cielo, luce ambiente e foschia**: il cielo è lo `Sky` di three.js con le nuvole. Da una sua copia senza disco
   solare si ricavano la mappa ambiente (luce diffusa e riflessi nei vetri) e il colore dell'orizzonte, a cui tende
   la foschia: le montagne lontane sfumano nel cielo. La foschia sostituisce i frammenti di shader della nebbia di
-  three.js e si dirada in modo esponenziale con la quota; verso il sole è più chiara.
+  three.js e si dirada in modo esponenziale con la quota; verso il sole è più chiara. A ogni modifica dal
+  pannello sole, cielo e foschia cambiano subito (il colore dell'orizzonte si calcola in JavaScript con le
+  stesse formule dello shader, senza rileggere pixel dalla scheda grafica); la mappa ambiente si rigenera al
+  massimo ogni 120 ms.
 - **Ortofoto ad alta risoluzione** (`src/ortho.ts`): tre finestre di 8×8 tile WMTS (50, 25 e 10 cm/px) seguono la
   camera, spostate in avanti nella direzione di vista. Ogni finestra è una texture a indirizzamento toroidale:
   muovendosi si caricano solo i tile nuovi, copiati direttamente nella texture. Un livello si attiva solo sotto
