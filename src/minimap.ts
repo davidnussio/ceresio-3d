@@ -7,6 +7,25 @@ const SMALL_SIZE = 210; // px, lato della minimappa
 const SMALL_WINDOW = 2500; // m inquadrati dalla minimappa
 const REDRAW_MS = 66;
 
+interface PlaceName {
+	name: string;
+	kind: 'lago' | 'paese' | 'vetta' | 'quartiere' | 'luogo' | 'fiume' | 'zona';
+	e: number;
+	n: number;
+	h?: number;
+}
+
+// Stile per categoria; l'ordine del file names.json è già la priorità.
+const NAME_STYLE: Record<PlaceName['kind'], { font: string; color: string }> = {
+	lago: { font: 'italic 600 13px', color: '#bfe3ff' },
+	paese: { font: '600 12px', color: '#ffffff' },
+	vetta: { font: '600 11px', color: '#ffe7b0' },
+	quartiere: { font: '500 10.5px', color: '#f1f1f1' },
+	luogo: { font: '500 10.5px', color: '#f1f1f1' },
+	fiume: { font: 'italic 500 10px', color: '#bfe3ff' },
+	zona: { font: 'italic 500 10px', color: '#dfe6d8' },
+};
+
 /**
  * Minimappa con l'ortofoto: in piccolo segue la posizione (nord in alto),
  * con M si allarga a tutta l'area e un clic porta in quel punto.
@@ -19,6 +38,7 @@ export class Minimap {
 	private big = false;
 	private last = 0;
 	private dpr = Math.min(devicePixelRatio, 2);
+	private names: PlaceName[] = [];
 
 	constructor(
 		private frame: GeoFrame,
@@ -49,6 +69,14 @@ export class Minimap {
 				};
 				img.src = `data/ortho/${e / 1000}_${n / 1000}.jpg`;
 			}
+
+		fetch('data/names.json')
+			.then((r) => (r.ok ? r.json() : []))
+			.then((names: PlaceName[]) => {
+				this.names = names;
+				this.last = 0;
+			})
+			.catch(() => {});
 
 		this.root.id = 'minimap';
 		this.root.title = 'M: mappa grande';
@@ -124,6 +152,65 @@ export class Minimap {
 		};
 	}
 
+	/**
+	 * Etichette dei toponimi, in ordine di priorità: si salta quella che
+	 * si sovrapporrebbe a una già disegnata, alla freccia o agli indicatori.
+	 */
+	private drawNames(toPx: (e: number, n: number) => number[], px: number, py: number) {
+		const { ctx, canvas } = this;
+		const s = this.dpr;
+		const W = canvas.width;
+		const H = canvas.height;
+		const pad = 2 * s;
+		const taken: [number, number, number, number][] = [
+			[px - 14 * s, py - 14 * s, px + 14 * s, py + 14 * s], // freccia
+			[W - 26 * s, 0, W, 26 * s], // nord
+			[0, H - 24 * s, 110 * s, H], // scala
+		];
+		if (this.big) taken.push([W / 2 - 170 * s, 0, W / 2 + 170 * s, 28 * s]);
+		const free = (r: [number, number, number, number]) =>
+			r[0] >= 0 && r[1] >= 0 && r[2] <= W && r[3] <= H &&
+			!taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]);
+
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.lineJoin = 'round';
+		for (const place of this.names) {
+			const [x, y] = toPx(place.e, place.n);
+			if (x < -50 * s || x > W + 50 * s || y < -20 * s || y > H + 20 * s) continue;
+			const style = NAME_STYLE[place.kind];
+			const size = place.kind === 'paese' && place.name === 'Lugano' ? 1.25 : 1;
+			ctx.font = style.font.replace(/([\d.]+)px/, (_, v) => `${+v * s * size}px`) + ' system-ui, sans-serif';
+			const text = place.kind === 'vetta' && place.h ? `${place.name} ${place.h}` : place.name;
+			const tw = ctx.measureText(text).width;
+			const th = 12 * s * size;
+			// le vette hanno il triangolo sul punto e il nome sotto
+			const ty = place.kind === 'vetta' ? y + 10 * s : y;
+			const rect: [number, number, number, number] = [x - tw / 2 - pad, ty - th / 2 - pad, x + tw / 2 + pad, ty + th / 2 + pad];
+			if (place.kind === 'vetta') rect[1] = y - 6 * s;
+			if (!free(rect)) continue;
+			taken.push(rect);
+
+			if (place.kind === 'vetta') {
+				ctx.beginPath();
+				ctx.moveTo(x, y - 4.5 * s);
+				ctx.lineTo(x + 4.5 * s, y + 3.5 * s);
+				ctx.lineTo(x - 4.5 * s, y + 3.5 * s);
+				ctx.closePath();
+				ctx.fillStyle = style.color;
+				ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+				ctx.lineWidth = 1.5 * s;
+				ctx.stroke();
+				ctx.fill();
+			}
+			ctx.strokeStyle = 'rgba(10, 14, 20, 0.85)';
+			ctx.lineWidth = 3 * s;
+			ctx.strokeText(text, x, ty);
+			ctx.fillStyle = style.color;
+			ctx.fillText(text, x, ty);
+		}
+	}
+
 	update(now = performance.now()) {
 		if (now - this.last < REDRAW_MS) return;
 		this.last = now;
@@ -142,9 +229,11 @@ export class Minimap {
 		ctx.imageSmoothingQuality = 'high';
 		ctx.drawImage(this.mosaic, x0, y0, x1 - x0, y1 - y0);
 
-		// posizione e cono di vista
 		const { e, n } = this.frame.toLV95(this.camera.position.x, this.camera.position.z);
 		const [px, py] = toPx(e, n);
+		this.drawNames(toPx, px, py);
+
+		// posizione e cono di vista
 		const heading = -this.controls.yaw; // 0 = nord, orario
 		const s = this.dpr;
 		const halfFov = Math.atan(Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect);

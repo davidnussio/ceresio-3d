@@ -4,15 +4,16 @@ Navigatore 3D di Lugano con three.js e dati swisstopo.
 
 - **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km in LV95 (E 2714–2722, N 1092–1099)
 - **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km²
+- **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
 - **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming
-- **Minimappa**: ortofoto con posizione e cono di vista, in basso a destra
+- **Minimappa**: ortofoto con posizione, cono di vista e toponimi swissNAMES3D, in basso a destra
 - **Lago**: superficie d'acqua con riflessi in tempo reale, increspature animate e riflesso del sole
 
 ## Avvio
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto e griglia REFRAME (~35 MB in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~35 MB in public/data)
 pnpm dev
 ```
 

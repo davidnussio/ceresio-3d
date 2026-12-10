@@ -2,6 +2,7 @@
 //   - swissALTI3D (2 m) da STAC  -> public/data/terrain.bin (Float32, quote LN02)
 //   - SWISSIMAGE da WMS          -> public/data/ortho/<E>_<N>.jpg (un file per km²)
 //   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in public/data/meta.json
+//   - swissNAMES3D (toponimi)     -> public/data/names.json
 //   - decoder Draco di three.js   -> public/draco (servono per gli edifici 3D)
 //
 // Uso: node scripts/prepare-data.mjs [--force]
@@ -207,6 +208,123 @@ async function buildGeoGrid() {
 	return { spacing: 1000, cols: (AREA.e1 - AREA.e0) / 1000 + 1, rows: (AREA.n1 - AREA.n0) / 1000 + 1, lat, lon, dh };
 }
 
+// ---------------------------------------------------------------- toponimi
+// Tipi swissNAMES3D usati e categoria per la minimappa (l'ordine è la priorità).
+const NAME_KINDS = {
+	See: 'lago',
+	Gipfel: 'vetta',
+	Haupthuegel: 'vetta',
+	Huegel: 'vetta',
+	Ort: 'paese',
+	Quartier: 'quartiere',
+	Ortsteil: 'quartiere',
+	Flugplatzareal: 'luogo',
+	Fliessgewaesser: 'fiume',
+	Gebiet: 'zona',
+	Tal: 'zona',
+};
+
+// Punto interno a un poligono il più lontano possibile dai bordi (e dal bordo dell'area).
+function labelPoint(polygons) {
+	const rings = polygons.flat();
+	let [xmin, ymin, xmax, ymax] = [Infinity, Infinity, -Infinity, -Infinity];
+	for (const ring of rings)
+		for (const [x, y] of ring) {
+			xmin = Math.min(xmin, x); ymin = Math.min(ymin, y);
+			xmax = Math.max(xmax, x); ymax = Math.max(ymax, y);
+		}
+	xmin = Math.max(xmin, AREA.e0); ymin = Math.max(ymin, AREA.n0);
+	xmax = Math.min(xmax, AREA.e1); ymax = Math.min(ymax, AREA.n1);
+	if (xmin >= xmax || ymin >= ymax) return null;
+	const inside = (x, y) => {
+		let c = false;
+		for (const ring of rings)
+			for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+				const [xi, yi] = ring[i], [xj, yj] = ring[j];
+				if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+			}
+		return c;
+	};
+	const segDist = (x, y, [x1, y1], [x2, y2]) => {
+		const dx = x2 - x1, dy = y2 - y1;
+		const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+		return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+	};
+	const stepXY = Math.max(10, Math.min(xmax - xmin, ymax - ymin) / 30);
+	let best = null, bestD = -1;
+	for (let y = ymin + stepXY / 2; y < ymax; y += stepXY)
+		for (let x = xmin + stepXY / 2; x < xmax; x += stepXY) {
+			if (!inside(x, y)) continue;
+			let d = Math.min(x - AREA.e0, AREA.e1 - x, y - AREA.n0, AREA.n1 - y);
+			for (const ring of rings) for (let i = 1; i < ring.length && d > bestD; i++) d = Math.min(d, segDist(x, y, ring[i - 1], ring[i]));
+			if (d > bestD) { bestD = d; best = [x, y]; }
+		}
+	return best;
+}
+
+// Punto medio della parte di linea più lunga dentro l'area.
+function linePoint(lines) {
+	let best = null, bestLen = 0;
+	for (const line of lines) {
+		const pts = line.filter(([x, y]) => x > AREA.e0 && x < AREA.e1 && y > AREA.n0 && y < AREA.n1);
+		let len = 0;
+		for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+		if (len > bestLen) { bestLen = len; best = pts[Math.floor(pts.length / 2)]; }
+	}
+	return best;
+}
+
+async function buildNames(cols) {
+	const out = `${OUT}/names.json`;
+	if (!FORCE && (await exists(out))) {
+		console.log('toponimi: già presenti');
+		return;
+	}
+	const { e0, n0, e1, n1 } = AREA;
+	const base =
+		'https://api3.geo.admin.ch/rest/services/api/MapServer/identify?geometryType=esriGeometryEnvelope' +
+		`&geometry=${e0},${n0},${e1},${n1}&imageDisplay=1000,1000,96&mapExtent=${e0},${n0},${e1},${n1}` +
+		'&tolerance=0&layers=all:ch.swisstopo.swissnames3d&sr=2056&returnGeometry=true&geometryFormat=geojson&limit=200';
+	const features = [];
+	for (let offset = 0; ; offset += 200) {
+		const page = (await fetchRetry(`${base}&offset=${offset}`)).results ?? [];
+		features.push(...page);
+		if (page.length < 200) break;
+	}
+
+	const bin = await readFile(`${OUT}/terrain.bin`);
+	const heights = new Float32Array(bin.buffer, bin.byteOffset, bin.length / 4);
+	const heightAt = (e, n) => heights[Math.round((n - n0) / STEP) * cols + Math.round((e - e0) / STEP)];
+
+	const byKey = new Map();
+	for (const f of features) {
+		const p = f.properties;
+		const kind = NAME_KINDS[p.objektart];
+		if (!kind || p.namen_typ === 'Exonym') continue;
+		const g = f.geometry;
+		let pt = null;
+		if (g.type === 'Point') pt = g.coordinates;
+		else if (g.type === 'MultiPoint') pt = g.coordinates[0];
+		else if (g.type === 'Polygon') pt = labelPoint([g.coordinates]);
+		else if (g.type === 'MultiPolygon') pt = labelPoint(g.coordinates);
+		else if (g.type === 'LineString') pt = linePoint([g.coordinates]);
+		else if (g.type === 'MultiLineString') pt = linePoint(g.coordinates);
+		if (!pt) continue;
+		const [e, n] = pt;
+		if (e < e0 || e > e1 || n < n0 || n > n1) continue;
+		const item = { name: p.name, kind, e: Math.round(e), n: Math.round(n) };
+		if (kind === 'vetta') item.h = Math.round(heightAt(e, n));
+		// stesso oggetto con più nomi (es. Ceresio / Lago di Lugano): tiene il più lungo
+		const key = `${p.objektart}:${f.bbox.map((v) => Math.round(v)).join(',')}`;
+		const prev = byKey.get(key);
+		if (!prev || item.name.length > prev.name.length) byKey.set(key, item);
+	}
+	const kinds = [...new Set(Object.values(NAME_KINDS))];
+	const names = [...byKey.values()].sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+	await writeFile(out, JSON.stringify(names, null, '\t'));
+	console.log(`toponimi: ${names.length} su ${features.length}`);
+}
+
 await cp('node_modules/three/examples/jsm/libs/draco/gltf', 'public/draco', { recursive: true });
 await mkdir(`${CACHE}/alti`, { recursive: true });
 await mkdir(`${OUT}/ortho`, { recursive: true });
@@ -214,6 +332,7 @@ await mkdir(`${OUT}/ortho`, { recursive: true });
 const { cols, rows } = await buildTerrain();
 await buildOrtho();
 const geo = await buildGeoGrid();
+await buildNames(cols);
 
 await writeFile(
 	`${OUT}/meta.json`,
