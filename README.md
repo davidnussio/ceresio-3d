@@ -34,6 +34,7 @@ sono in cima a `scripts/prepare-data.mjs`.
 | N | collisione con gli edifici sì / no |
 | B | mostra / nascondi edifici |
 | 1 – 5 | punti di interesse |
+| P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
 | H | mostra / nascondi aiuto |
 
@@ -68,3 +69,12 @@ sono in cima a `scripts/prepare-data.mjs`.
   Nel riflesso entrano solo gli edifici entro 600 m dalla camera: sono la parte più costosa da ridisegnare.
 
 Dati © swisstopo.
+
+## Percorso disegnato
+
+`P` porta la camera sopra l'intera area. Ogni clic aggiunge un punto sul terreno (Backspace toglie
+l'ultimo, Canc svuota, WASD sposta la vista, rotella zoom), `T` sceglie tra **a piedi** (1.7 m dal suolo,
+5 km/h) e **drone** (80 m, 60 km/h), `Invio` parte. Durante la corsa: Spazio pausa, rotella velocità,
+trascinare per guardarsi intorno (lo sguardo poi rientra), WASD o Esc per tornare al controllo libero.
+I punti diventano una curva Catmull-Rom percorsa a velocità costante; la quota segue terreno e tetti.
+L'ultimo percorso resta salvato nel browser.

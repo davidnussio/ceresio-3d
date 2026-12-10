@@ -22,6 +22,8 @@ export class NavigatorControls {
 	yaw = 0;
 	pitch = 0;
 	readonly velocity = new Vector3();
+	/** false mentre un altro sistema (es. il percorso) guida la camera. */
+	enabled = true;
 
 	private keys = new Set<string>();
 	private dragging = false;
@@ -50,7 +52,7 @@ export class NavigatorControls {
 		window.addEventListener('blur', () => this.keys.clear());
 
 		dom.addEventListener('mousedown', (e) => {
-			if (e.button !== 0) return;
+			if (e.button !== 0 || !this.enabled) return;
 			this.dragging = true;
 			this.dragMoved = 0;
 		});
@@ -59,7 +61,7 @@ export class NavigatorControls {
 			this.dragging = false;
 		});
 		window.addEventListener('mousemove', (e) => {
-			if (!this.locked && !this.dragging) return;
+			if (!this.enabled || (!this.locked && !this.dragging)) return;
 			this.dragMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
 			const s = this.locked ? 0.0022 : 0.004;
 			this.yaw -= e.movementX * s;
@@ -69,10 +71,16 @@ export class NavigatorControls {
 			'wheel',
 			(e) => {
 				e.preventDefault();
+				if (!this.enabled) return;
 				this.baseSpeed = MathUtils.clamp(this.baseSpeed * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 2, 2000);
 			},
 			{ passive: false },
 		);
+	}
+
+	/** Tasti premuti (codici fisici), letti anche da altri sistemi. */
+	get pressed(): ReadonlySet<string> {
+		return this.keys;
 	}
 
 	get locked() {

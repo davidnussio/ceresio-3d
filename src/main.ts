@@ -17,6 +17,7 @@ import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
 import { GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
+import { PathTour } from './path';
 import { buildTerrain } from './terrain';
 import { createLake } from './water';
 import './style.css';
@@ -104,6 +105,26 @@ async function main() {
 		flash(`E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`);
 	});
 
+	// Percorso disegnato a clic (tasto P)
+	const tourPanel = $('tour');
+	const tour = new PathTour(camera, renderer.domElement, frame, controls, collider, flash, () => {
+		tourPanel.classList.toggle('show', tour.active);
+		if (!tour.active) return;
+		const km = (tour.lengthMeters / 1000).toFixed(2);
+		if (tour.state === 'drawing') {
+			tourPanel.innerHTML =
+				`<b>✏️ Disegna il percorso</b> ${tour.pointCount} punti · ${km} km · ${tour.styleLabel}` +
+				'<small>clic aggiungi · Backspace togli · Canc svuota · T piedi/drone · WASD sposta · rotella zoom · Invio parti · Esc/P esci</small>';
+		} else {
+			const pct = Math.round(tour.progress * 100);
+			tourPanel.innerHTML =
+				`<b>${tour.state === 'paused' ? '⏸' : '▶'} ${tour.styleLabel}</b> ${pct}% di ${km} km · ${Math.round(tour.speedKmh)} km/h` +
+				`<div class="bar"><i style="width:${pct}%"></i></div>` +
+				'<small>Spazio pausa · rotella velocità · trascina per guardarti intorno · WASD/Esc controllo libero · P esci</small>';
+		}
+	});
+	scene.add(tour.group);
+
 	const go = (code: string) => {
 		const p = PLACES[code];
 		controls.teleport(p.e, p.n, p.up, p.yaw, p.pitch);
@@ -112,6 +133,7 @@ async function main() {
 	go('Digit2');
 
 	window.addEventListener('keydown', (e) => {
+		if (tour.active) return; // durante il percorso valgono solo i suoi tasti
 		if (PLACES[e.code]) go(e.code);
 		if (e.code === 'KeyB') {
 			buildings.group.visible = !buildings.group.visible;
@@ -135,14 +157,15 @@ async function main() {
 		buildings.setResolutionFromRenderer(camera, renderer);
 	});
 
-	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider } });
+	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour } });
 	loading.classList.add('done');
 
 	const clock = new Clock();
 	let statusTimer = 0;
 	renderer.setAnimationLoop(() => {
 		const dt = clock.getDelta();
-		controls.update(dt);
+		if (tour.active) tour.update(dt);
+		else controls.update(dt);
 		lake.update(dt);
 		terrain.update(camera, innerHeight);
 		camera.updateMatrixWorld();
@@ -160,7 +183,7 @@ async function main() {
 			const heading = (((-controls.yaw * 180) / Math.PI) % 360 + 360) % 360;
 			const speed = controls.velocity.length() * 3.6;
 			status.innerHTML =
-				`<b>${controls.mode === 'volo' ? '✈︎ Volo' : '🚶 Cammina'}</b>` +
+				`<b>${tour.active ? '🧭 Percorso' : controls.mode === 'volo' ? '✈︎ Volo' : '🚶 Cammina'}</b>` +
 				`<span>E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}</span>` +
 				`<span>Quota ${Math.round(ground + agl)} m · ${Math.round(agl)} m dal suolo</span>` +
 				`<span>Rotta ${Math.round(heading)}° · ${Math.round(speed)} km/h (base ${Math.round(controls.baseSpeed * 3.6)})</span>`;
