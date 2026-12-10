@@ -90,9 +90,10 @@ body.drawing canvas { cursor: crosshair; }
 
 /* ------------------------------------------------------------ touch */
 .touch-ui { display: none; }
-.touch-only { display: none; }
-body.touch .touch-only { display: grid; }
-body.touch .mouse-only { display: none; }
+/* con #help davanti: altrimenti «#help dl { display: grid }» vince e si vedono tutti e due gli elenchi */
+#help .touch-only { display: none; }
+body.touch #help .touch-only { display: grid; }
+body.touch #help .mouse-only { display: none; }
 body.touch .touch-ui { display: block; }
 body.touch {
 	-webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
