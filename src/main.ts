@@ -16,6 +16,7 @@ import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
 import { GeoFrame, type Meta } from './geo';
+import { Minimap } from './minimap';
 import { buildTerrain } from './terrain';
 import { createLake } from './water';
 import './style.css';
@@ -95,6 +96,14 @@ async function main() {
 	const collider = new BuildingCollider(buildings);
 	const controls = new NavigatorControls(camera, renderer.domElement, frame);
 	controls.collider = collider;
+	const minimap = new Minimap(frame, camera, controls, (e, n) => {
+		// stessa altezza dal suolo e stessa direzione di vista
+		const agl = camera.position.y - frame.groundY(camera.position.x, camera.position.z);
+		const up = controls.mode === 'cammina' ? 1.7 : Math.max(agl, 60);
+		controls.teleport(e, n, up, MathUtils.radToDeg(controls.yaw), MathUtils.radToDeg(controls.pitch));
+		flash(`E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`);
+	});
+
 	const go = (code: string) => {
 		const p = PLACES[code];
 		controls.teleport(p.e, p.n, p.up, p.yaw, p.pitch);
@@ -140,6 +149,7 @@ async function main() {
 		buildings.update();
 		buildingLod.update(camera.position);
 		renderer.render(scene, camera);
+		minimap.update();
 
 		statusTimer -= dt;
 		if (statusTimer <= 0) {

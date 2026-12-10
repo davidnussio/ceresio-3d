@@ -5,6 +5,7 @@ Navigatore 3D di Lugano con three.js e dati swisstopo.
 - **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km in LV95 (E 2714–2722, N 1092–1099)
 - **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km²
 - **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming
+- **Minimappa**: ortofoto con posizione e cono di vista, in basso a destra
 - **Lago**: superficie d'acqua con riflessi in tempo reale, increspature animate e riflesso del sole
 
 ## Avvio
@@ -32,6 +33,7 @@ sono in cima a `scripts/prepare-data.mjs`.
 | N | collisione con gli edifici sì / no |
 | B | mostra / nascondi edifici |
 | 1 – 5 | punti di interesse |
+| M | mappa grande: clic per spostarti in quel punto |
 | H | mostra / nascondi aiuto |
 
 ## Note tecniche

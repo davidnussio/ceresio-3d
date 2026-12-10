@@ -49,3 +49,15 @@ body.locked #crosshair { display: block; }
 }
 #loading.done { opacity: 0; pointer-events: none; }
 #loading.error { color: #ff9b8a; }
+
+#minimap {
+	position: fixed; right: 16px; bottom: 16px;
+	border-radius: 10px; overflow: hidden; cursor: pointer;
+	box-shadow: 0 4px 18px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.25);
+	background: #1b2530; line-height: 0;
+}
+#minimap canvas { display: block; }
+#minimap.big {
+	right: 50%; bottom: 50%; transform: translate(50%, 50%);
+	cursor: crosshair; z-index: 5;
+}
