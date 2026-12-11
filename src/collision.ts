@@ -51,8 +51,9 @@ export class BuildingCollider {
 		});
 	}
 
-	private *near(center: Vector3, radius: number) {
-		if (!this.enabled || !this.group.visible) return;
+	/** `always`: anche con la collisione spenta (N), purché gli edifici siano visibili. */
+	private *near(center: Vector3, radius: number, always = false) {
+		if ((!this.enabled && !always) || !this.group.visible) return;
 		for (const list of this.colliders.values()) {
 			if (!list.length || !list[0].scene.visible) continue; // fuori area
 			for (const c of list) {
@@ -87,11 +88,31 @@ export class BuildingCollider {
 		return normal.lengthSq() > 0 ? normal.normalize() : normal;
 	}
 
-	/** Quota y della prima superficie di edificio sotto `from` entro `maxDist`, o null. */
-	surfaceBelow(from: Vector3, maxDist: number): number | null {
+	/**
+	 * Primo edificio lungo il raggio da `from` nella direzione `dir` (unitaria), entro `maxDist`.
+	 * Restituisce la distanza e scrive in `normal` la normale della faccia colpita, rivolta verso `from`; null se non c'è.
+	 * Vale anche con la collisione spenta: serve a sapere cosa si vede, non dove si può passare.
+	 */
+	raycast(from: Vector3, dir: Vector3, maxDist: number, normal: Vector3): number | null {
+		let best: number | null = null;
+		const probe = this.local.copy(from).addScaledVector(dir, maxDist / 2);
+		for (const c of this.near(probe, maxDist / 2, true)) {
+			this.ray.origin.copy(from).applyMatrix4(c.toLocal);
+			this.ray.direction.copy(dir).transformDirection(c.toLocal);
+			const hit = c.bvh.raycastFirst(this.ray, DoubleSide, 0, best ?? maxDist);
+			if (!hit?.face) continue;
+			best = hit.distance;
+			normal.copy(hit.face.normal).transformDirection(c.toWorld);
+		}
+		if (best !== null && normal.dot(dir) > 0) normal.negate();
+		return best;
+	}
+
+	/** Quota y della prima superficie di edificio sotto `from` entro `maxDist`, o null. Con `always` anche a collisione spenta. */
+	surfaceBelow(from: Vector3, maxDist: number, always = false): number | null {
 		let best: number | null = null;
 		const probe = new Vector3(from.x, from.y - maxDist / 2, from.z);
-		for (const c of this.near(probe, maxDist / 2)) {
+		for (const c of this.near(probe, maxDist / 2, always)) {
 			this.ray.origin.copy(from).applyMatrix4(c.toLocal);
 			this.ray.direction.set(0, -1, 0).transformDirection(c.toLocal);
 			const hit = c.bvh.raycastFirst(this.ray, DoubleSide, 0, maxDist);

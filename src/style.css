@@ -48,7 +48,7 @@ body.touch #city { display: none; } /* sul touch la citt√† si cambia dal menu ‚ò
 	border-radius: 50%; background: rgb(255 255 255 / 0.85); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
 	display: none; pointer-events: none;
 }
-body.locked #crosshair { display: block; }
+body.locked #crosshair, body.aiming #crosshair { display: block; }
 
 #flash {
 	position: fixed; top: 22%; left: 50%; transform: translateX(-50%);

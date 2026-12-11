@@ -72,8 +72,8 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | C | copia negli appunti il link che riapre la scena in questo punto, con la stessa vista (vedi sotto) |
 | Maiusc+C | aggiunge questo punto al link copiato: il primo è la partenza, l'ultimo l'arrivo |
 | L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
-| O | carica un modello `.glb` (si può anche trascinare il file sulla pagina) |
-| J · K | modello: portalo nel punto guardato / passa all'animazione successiva |
+| O | carica un modello `.glb` (si può anche trascinare il file sulla pagina: va nel punto in cui lo si lascia) |
+| J · K | modello: portalo nel punto guardato (tenendo premuto J segue lo sguardo) / passa all'animazione successiva |
 | H | nascondi / mostra aiuto, barra di stato e pannello del percorso (anche durante il percorso) |
 
 ### Aprire la scena in un punto
@@ -249,9 +249,20 @@ Un file `.glb` (per esempio un personaggio) si trascina sulla pagina o si scegli
 «Carica un modello .glb» del menu ☰. Il file viene letto in memoria dal browser: non entra nei dati del progetto
 e al ricaricamento della pagina va scelto di nuovo. Un secondo file sostituisce il primo.
 
-Il modello resta com'è, in metri e senza scala: viene appoggiato al suolo (o al tetto) nel punto guardato, non
-oltre qualche passo quando si è a piedi e più lontano dall'alto, e girato verso la camera. `J` lo riporta nel
-punto guardato. Riceve luce, ombre e foschia come terreno ed edifici e proietta la sua ombra. Se il file contiene
+Il modello resta com'è, in metri e senza scala, e viene girato verso la camera. Trascinato sulla pagina va nel
+punto in cui si lascia il file: mentre lo si trascina un anello a terra con una freccia segue il puntatore e
+mostra dove finirà. Scelto con `O` va al centro dello schermo. `J` lo riporta nel punto guardato; tenendo premuto
+`J` segue lo sguardo, con il mirino al centro, e resta dove si rilascia il tasto. L'anello e la freccia restano
+qualche secondo sul modello appena posato, sopra a terreno ed edifici e grandi uguali a ogni distanza, così lo
+si ritrova anche quando è lontano o dietro una casa.
+
+Il punto è la prima cosa che si vede lungo lo sguardo, edifici compresi: sul terreno il modello va proprio lì,
+su un tetto solo se il tetto si vede da sopra, davanti a un muro ai suoi piedi e non sul tetto dell'edificio.
+Se lo sguardo non incontra nulla (l'orizzonte, il cielo) va sotto la fine del raggio: a una trentina di metri
+quando si è a piedi, più lontano dall'alto o con un modello grande. Il messaggio dice a che distanza è finito e
+su cosa poggia.
+
+Riceve luce, ombre e foschia come terreno ed edifici e proietta la sua ombra. Se il file contiene
 animazioni parte la prima; `K` passa alla successiva. Sono letti anche i file compressi con Draco o meshopt;
 non le texture KTX2 e non i `.gltf` con file esterni. Il codice è in `src/model.ts`; il decoder meshopt
 arriva solo al primo modello, non all'avvio.

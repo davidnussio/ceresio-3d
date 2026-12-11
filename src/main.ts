@@ -325,17 +325,18 @@ async function main() {
 			flash(collider.enabled ? 'Collisione edifici attiva' : 'Attraversa edifici');
 		}
 		if (e.code === 'KeyG') flash(controls.mode === 'volo' ? 'Modalità volo' : 'Modalità cammina');
-		// modello dell'utente: O lo sceglie, J lo porta nel punto guardato, K cambia animazione
+		// modello dell'utente: O lo sceglie, J lo porta nel punto guardato (tenuto premuto lo fa seguire lo sguardo), K cambia animazione
 		if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
 			if (e.code === 'KeyO') model.pick();
-			if (e.code === 'KeyJ') {
-				const distance = model.place();
-				if (distance !== null) flash(`Modello a ${Math.round(distance)} m`);
-			}
+			if (e.code === 'KeyJ') model.follow(true);
 			if (e.code === 'KeyK') model.nextClip();
 			if (e.code === 'KeyC') copyPosition(e.shiftKey);
 		}
 	});
+	window.addEventListener('keyup', (e) => {
+		if (e.code === 'KeyJ') model.follow(false);
+	});
+	window.addEventListener('blur', () => model.follow(false));
 	document.addEventListener('pointerlockchange', () => {
 		document.body.classList.toggle('locked', controls.locked);
 	});
