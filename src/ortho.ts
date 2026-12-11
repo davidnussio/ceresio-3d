@@ -30,10 +30,10 @@ import type { GeoFrame } from './geo';
  * texture, perché i telefoni concedono pochi campionatori per shader (13 sul Pixel 10 Pro) e
  * terreno ed edifici ne usano già altri otto tra ombre, ambiente e ortofoto.
  */
-const WMTS = 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/2056';
-const ORIGIN_E = 2420000; // angolo nord-ovest della griglia WMTS in LV95
-const ORIGIN_N = 1350000;
-const TILE_PX = 256;
+export const WMTS = 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/2056';
+export const ORIGIN_E = 2420000; // angolo nord-ovest della griglia WMTS in LV95
+export const ORIGIN_N = 1350000;
+export const TILE_PX = 256;
 const GRID = 8; // tile per lato di ogni finestra
 const MAX_REQUESTS = 8;
 const MAX_UPLOADS_PER_FRAME = 6;

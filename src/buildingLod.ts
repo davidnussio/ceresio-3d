@@ -15,6 +15,7 @@ import {
 import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
 import { ORTHO_GLSL, type Ortho } from './ortho';
+import { SHIFT_RANGE, wallTints } from './wallTint';
 
 /**
  * Livelli di dettaglio per gli edifici. Il tileset swisstopo ha un solo livello
@@ -37,6 +38,8 @@ const IDENTITY = new Matrix4();
 const HYSTERESIS = 60; // m, per non alternare livelli al confine
 const BUDGET_MS = 5; // tempo massimo di semplificazione per frame
 const RELEASE_SECONDS = 10; // dopo quanto il livello completo non mostrato lascia la GPU
+const GROUND_BIAS = 0.6; // m: di quanto la lastra a terra viene avvicinata alla camera, per stare davanti al terreno
+const TINT_WITHIN = 700; // m: entro questa distanza si allinea l'ortofoto ai tetti e si cerca il colore dei muri
 const ROOF_UP = 0.3; // una faccia è "tetto" se la normale punta in alto più di così
 
 interface TileLod {
@@ -45,6 +48,8 @@ interface TileLod {
 	level: number;
 	hidden0: number; // secondi da quando il livello completo non è mostrato
 	onGpu0: boolean; // il livello completo è (o sta per essere) sulla GPU
+	tint: 'todo' | 'busy' | 'done'; // colore dei muri dall'ortofoto, solo sul livello completo
+	slab: Mesh | null; // lastra a terra che copre il tetto steso sul terreno dall'ortofoto, con il livello completo
 	// dati per la semplificazione, liberati quando tutti i livelli sono pronti
 	positions: Float32Array | null;
 	indices: Uint32Array | null;
@@ -58,21 +63,34 @@ interface TileLod {
  *  - aLv: coordinata LV95 (m dall'angolo sud-ovest dell'area), per leggere l'ortofoto;
  *  - aInfo: quota della base dell'edificio, altezza, numero casuale per edificio, tetto (1) o muro (0).
  *
- * I tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto per edificio e
+ *  - aTint: colore dei muri letto dall'ortofoto (src/wallTint.ts), solo sul livello completo dei tile
+ *    vicini e solo per gli edifici che ne hanno uno; dove manca l'attributo vale zero.
+ *  - aShift: di quanto spostare il punto in cui un vertice di tetto legge l'ortofoto, che sugli edifici
+ *    non è rettificata (src/wallTint.ts); anche questo solo sul livello completo dei tile vicini.
+ *
+ * I tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto per edificio (quello
+ * di aTint se c'è, sfumato verso quello casuale prima della distanza a cui cambia il livello) e
  * una griglia di finestre (vetri che riflettono il cielo, persiane, vetrine al piano terra)
  * che in lontananza sfuma nel colore medio della facciata.
  */
 const VERTEX_PARS = /* glsl */ `
 attribute vec2 aLv;
 attribute vec4 aInfo;
+attribute vec4 aTint;
+attribute vec2 aShift;
+uniform float uWallTint;
 varying vec2 vLv;
 varying vec4 vInfo;
+varying vec4 vTint;
 varying vec3 vWp;
 varying vec2 vAlong;
 `;
 const VERTEX_MAIN = /* glsl */ `
-vLv = aLv;
+// la foto disegna i tetti spostati (src/wallTint.ts): si legge lì; lo spostamento sfuma prima del
+// livello ridotto, che non lo ha
+vLv = aLv + aShift * ( ${SHIFT_RANGE.toFixed(1)} * uWallTint * ( 1.0 - smoothstep( 420.0, 620.0, length( ( modelViewMatrix * vec4( transformed, 1.0 ) ).xyz ) ) ) );
 vInfo = aInfo;
+vTint = aTint;
 vWp = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
 // direzione orizzontale lungo il muro, dalla normale della faccia: ricavarla nel fragment shader dalle
 // derivate della posizione non funziona da vicino, dove la precisione dei float non basta più
@@ -82,8 +100,10 @@ vAlong = normalize( vec2( - wallNormal.z, wallNormal.x ) + vec2( 1e-4, 0.0 ) );
 const FRAGMENT_PARS = /* glsl */ `
 varying vec2 vLv;
 varying vec4 vInfo;
+varying vec4 vTint;
 varying vec3 vWp;
 varying vec2 vAlong;
+uniform float uWallTint;
 ${ORTHO_GLSL}
 float bHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
 // intonaci: bianco caldo, crema, ocra, rosa, grigio, giallo (valori sRGB, resi lineari al quadrato)
@@ -113,6 +133,9 @@ if ( vInfo.w > 0.5 ) {
 	float y = vWp.y - vInfo.x; // altezza sopra la base dell'edificio
 	float H = vInfo.y;
 	vec3 wall = bPlaster( id ) * ( 0.9 + 0.2 * bHash( vec2( id, 3.7 ) ) );
+	// colore letto dall'ortofoto, se l'edificio ne ha uno; sfuma prima che il tile passi al livello ridotto, che non lo ha
+	float tinted = step( 0.004, vTint.r + vTint.g + vTint.b ) * uWallTint * ( 1.0 - smoothstep( 420.0, 620.0, length( vViewPosition ) ) );
+	wall = mix( wall, pow( vTint.rgb, vec3( 2.2 ) ), tinted );
 	wall *= 0.93 + 0.14 * texture2D( uNoise, vec2( vWp.x + vWp.z, vWp.y ) * 0.21 ).r;
 
 	// coordinate sulla facciata: lungo il muro e in altezza
@@ -169,6 +192,10 @@ export class BuildingLod {
 	private stats = { built: 0, ms: 0, prepared: 0, prepareMs: 0 };
 	private smooth: MeshStandardMaterial;
 	private flat: MeshStandardMaterial;
+	private ground: MeshStandardMaterial;
+	private tinting = false; // un tile alla volta: ognuno scarica qualche immagine
+	/** 1: tetti letti nel punto corretto e muri con il colore dell'ortofoto, dove ci sono; 0: come senza src/wallTint.ts. */
+	readonly wallTint = { value: 1 };
 
 	constructor(tiles: TilesRenderer, frame: GeoFrame, lit: Lit, ortho: Ortho) {
 		this.tiles = tiles;
@@ -182,7 +209,7 @@ export class BuildingLod {
 				new MeshStandardMaterial({ roughness: 0.82, metalness: 0, side: DoubleSide, flatShading }),
 				'building',
 				(shader) => {
-					Object.assign(shader.uniforms, ortho.uniforms);
+					Object.assign(shader.uniforms, ortho.uniforms, { uWallTint: this.wallTint });
 					shader.vertexShader = shader.vertexShader
 						.replace('#include <common>', `#include <common>${VERTEX_PARS}`)
 						.replace('#include <begin_vertex>', `#include <begin_vertex>${VERTEX_MAIN}`);
@@ -198,6 +225,32 @@ export class BuildingLod {
 		};
 		this.smooth = make(false);
 		this.flat = make(true);
+
+		// Lastre a terra (src/wallTint.ts): un colore per vertice e una grana, come un selciato.
+		this.ground = lit(new MeshStandardMaterial({ roughness: 0.95, metalness: 0, side: DoubleSide }), 'building-ground', (shader) => {
+			shader.uniforms.uNoise = ortho.uniforms.uNoise;
+			shader.vertexShader = shader.vertexShader
+				.replace('#include <common>', '#include <common>\nattribute vec3 aGround;\nvarying vec3 vGround;\nvarying vec3 vGroundWp;')
+				.replace(
+					'#include <begin_vertex>',
+					'#include <begin_vertex>\nvGround = aGround;\nvGroundWp = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+				)
+				// Lungo il raggio verso la camera: sullo schermo resta dov'è ma vince sul terreno, che tra
+				// un punto e l'altro della griglia può stare qualche decimetro sopra la lastra.
+				.replace(
+					'#include <project_vertex>',
+					`#include <project_vertex>
+mvPosition.xyz *= 1.0 - min( 0.5, ${GROUND_BIAS.toFixed(2)} / length( mvPosition.xyz ) );
+gl_Position = projectionMatrix * mvPosition;`,
+				);
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', '#include <common>\nvarying vec3 vGround;\nvarying vec3 vGroundWp;\nuniform sampler2D uNoise;')
+				.replace(
+					'#include <color_fragment>',
+					'diffuseColor.rgb = pow( vGround, vec3( 2.2 ) ) * ( 0.85 + 0.3 * texture2D( uNoise, vGroundWp.xz * 0.21 ).r );',
+				);
+		});
+		this.ground.dispose = () => {};
 	}
 
 	/**
@@ -344,6 +397,8 @@ export class BuildingLod {
 			level: 0,
 			hidden0: 0,
 			onGpu0: true,
+			tint: 'todo',
+			slab: null,
 			positions: pos,
 			indices: idx,
 			lv,
@@ -414,10 +469,47 @@ export class BuildingLod {
 		}
 	}
 
+	/** Stima lo spostamento dell'ortofoto sugli edifici di un tile e aggiunge al livello completo la correzione dei tetti e il colore dei muri. */
+	private async tint(t: TileLod) {
+		this.tinting = true;
+		t.tint = 'busy';
+		try {
+			const mesh = t.meshes[0]!;
+			mesh.updateWorldMatrix(true, false); // un tile appena arrivato non è ancora stato disegnato
+			const { colors, shift, ground } = await wallTints(mesh.geometry, mesh.matrixWorld, this.frame);
+			// se nel frattempo il tile è stato scaricato gli attributi vanno persi con lui
+			if (colors) mesh.geometry.setAttribute('aTint', new BufferAttribute(colors, 4, true));
+			if (shift) mesh.geometry.setAttribute('aShift', new BufferAttribute(shift, 2, true));
+			if (ground) {
+				const geom = new BufferGeometry();
+				geom.setAttribute('position', new BufferAttribute(ground.position, 3));
+				geom.setAttribute('aGround', new BufferAttribute(ground.color, 3, true));
+				geom.computeVertexNormals();
+				geom.computeBoundingSphere();
+				for (const attribute of Object.values(geom.attributes)) (attribute as BufferAttribute).onUpload(freeAfterUpload);
+				const slab = new Mesh(geom, this.ground);
+				slab.name = 'buildings_ground';
+				slab.userData.noCollide = true;
+				slab.receiveShadow = true;
+				slab.visible = false;
+				t.scene.add(slab);
+				slab.updateMatrixWorld();
+				t.slab = slab;
+			}
+		} catch (err) {
+			console.warn('Colore dei muri non calcolato', err);
+		} finally {
+			t.tint = 'done';
+			this.tinting = false;
+		}
+	}
+
 	/** Sceglie il livello di ogni tile in base alla distanza dalla camera. */
 	update(cameraPos: Vector3, dt = 1 / 60) {
 		const queue = this.queue;
 		queue.length = 0;
+		let toTint: TileLod | undefined;
+		let toTintD = TINT_WITHIN;
 		for (const scene of this.tiles.group.children) {
 			const t = scene.userData.lod as TileLod | undefined;
 			const sphere = scene.userData.sphere as Sphere | undefined;
@@ -434,6 +526,10 @@ export class BuildingLod {
 				}
 			}
 			const hide = d > HIDE_BEYOND;
+			if (t.tint === 'todo' && d < toTintD) {
+				toTint = t;
+				toTintD = d;
+			}
 			if (!t.meshes[want]) {
 				queue.push(t);
 				(t as TileLod & { want?: number }).want = want;
@@ -443,6 +539,7 @@ export class BuildingLod {
 			while (show > 0 && !t.meshes[show]) show--;
 			t.level = show;
 			t.meshes.forEach((m, l) => m && (m.visible = !hide && l === show));
+			if (t.slab) t.slab.visible = !hide && show === 0 && this.wallTint.value > 0;
 
 			// il livello completo non mostrato lascia la GPU; i dati restano qui per collisioni e ritorno
 			if (show === 0 && !hide) {
@@ -453,6 +550,8 @@ export class BuildingLod {
 				t.onGpu0 = false;
 			}
 		}
+
+		if (toTint && !this.tinting) void this.tint(toTint);
 
 		if (!this.ready || !queue.length) return;
 		// prima i tile più vicini

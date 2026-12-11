@@ -202,8 +202,26 @@ Dati © swisstopo.
   una certa altezza dal suolo. Terreno, tetti e alberi leggono la stessa ortofoto per coordinata LV95.
 - **Edifici** (`src/buildingLod.ts`): i tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto
   per edificio e una griglia di finestre generata nello shader, con vetri che riflettono il cielo, persiane e
-  vetrine al piano terra; da lontano la griglia sfuma nel colore medio della facciata. L'ortofoto non è
-  rettificata sugli edifici, quindi sui tetti alti l'immagine può risultare spostata di qualche metro.
+  vetrine al piano terra; da lontano la griglia sfuma nel colore medio della facciata.
+- **Ortofoto sugli edifici** (`src/wallTint.ts`, sperimentale): l'ortofoto non è rettificata sugli edifici, quindi
+  un punto a quota h è disegnato spostato in direzione opposta alla linea di volo (a Lugano le linee vanno da est
+  a ovest e lo spostamento arriva a circa 0.2 m per metro di quota). Per i tile di edifici entro 700 m si scaricano
+  i tile WMTS a 25 cm/px che li coprono (circa 20 kB l'uno, gli stessi dell'ortofoto ravvicinata) e si stima lo
+  spostamento allineando i bordi dei tetti del modello a quelli della foto. Dove si uniscono due strisce di volo
+  lo spostamento cambia verso da un edificio all'altro: ogni edificio sceglie tra i due spostamenti trovati nel
+  tile quello che allinea meglio i suoi bordi, e nessuno se non ci guadagna rispetto a restare dov'è. Da lì:
+  - i tetti leggono la foto nel punto in cui la foto li ha disegnati, invece che qualche metro più in là;
+  - sulle facciate rivolte verso la linea di volo la foto mostra una striscia di muro, dentro l'impronta
+    dell'edificio: dove è larga almeno 2 m se ne legge il colore e l'edificio con abbastanza letture lo usa per
+    tutti i muri, gli altri tengono l'intonaco casuale;
+  - sul terreno la foto mostra ancora il tetto, spostato: lo copre una lastra posata sul terreno (i triangoli del
+    tetto, portati dove la foto li disegna) con il colore del suolo letto attorno all'edificio. Si vede accanto
+    agli edifici alti e sotto i tetti che sporgono dai muri, come i portici; il resto sta dentro i muri.
+
+  Vale solo sul livello di dettaglio completo e sfuma tra 420 e 620 m, prima del cambio di livello. Il calcolo
+  occupa qualche decina di ms per tile, un tile alla volta e a fette di pochi ms. La lastra ha un colore
+  solo per edificio e non segue i gradini del terreno più piccoli di qualche metro. Per confrontare, dalla console in sviluppo:
+  `app.buildingLod.wallTint.value = 0`.
 - **Alberi** (`src/trees.ts`): del tileset swisstopo si tengono solo posizione e altezza di ogni albero. Le chiome
   sono masse a bozzi con tre livelli di dettaglio, colorate con l'ortofoto nel punto in cui sta l'albero: dall'alto
   il bosco resta quello della foto, di lato acquista volume e ombre. Entro 700 m dalle masse escono ciuffi di
