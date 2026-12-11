@@ -53,6 +53,13 @@ deve essere "GitHub Actions". Per provare la build in locale sotto un sottoperco
 pnpm build && pnpm exec vite preview --base /ceresio-3d/
 ```
 
+Pages lascia tenere ogni file al browser per 10 minuti (`Cache-Control: max-age=600`). Perché dopo un deploy
+con dati nuovi nessuno veda quelli vecchi, o un misto di vecchi e nuovi, `vite.config.mjs` calcola
+un'impronta di tutto `public/data` e la aggiunge come `?v=…` a ogni file dei dati scaricato (`dataUrl` in
+`src/geo.ts`, più le due richieste anticipate in `index.html`). Se i dati non cambiano, l'impronta resta
+la stessa e la cache del browser vale ancora. `pnpm dev` calcola l'impronta all'avvio; se manca (un
+server avviato prima della configurazione) i file si scaricano senza versione.
+
 ## Comandi
 
 | Tasto | Azione |

@@ -21,7 +21,7 @@ import { CITIES, cityUrl, currentCity, positionUrl, type UrlPosition, urlPositio
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
-import { decodeHeights, GeoFrame, type Meta } from './geo';
+import { dataUrl, decodeHeights, GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
 import { UserModel } from './model';
 import { Ortho } from './ortho';
@@ -68,7 +68,7 @@ async function main() {
 	const dataDir = `data/${city.id}/`;
 	// meta.json e quote partono da index.html, prima che arrivi questo codice; qui solo se la città è un'altra
 	const early = (window as { __early?: { id: string; meta: Promise<Response>; terrain: Promise<Response> } }).__early;
-	const request = (file: 'meta' | 'terrain', name: string) => (early?.id === city.id ? early[file] : fetch(`${dataDir}${name}`));
+	const request = (file: 'meta' | 'terrain', name: string) => (early?.id === city.id ? early[file] : fetch(dataUrl(dataDir, name)));
 	const terrainRes = request('terrain', 'terrain.dem');
 	const metaRes = await request('meta', 'meta.json');
 	if (!metaRes.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);

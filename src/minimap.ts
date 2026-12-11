@@ -85,7 +85,7 @@ export class Minimap {
 		const mctx = this.mosaic.getContext('2d')!;
 		mctx.fillStyle = '#2b3540';
 		mctx.fillRect(0, 0, this.mosaic.width, this.mosaic.height);
-		fetch(`${frame.dataDir}names.json`)
+		fetch(frame.dataUrl('names.json'))
 			.then((r) => (r.ok ? r.json() : []))
 			.then((names: PlaceName[]) => {
 				this.names = names;
@@ -242,7 +242,7 @@ export class Minimap {
 			const hKm = (area.n1 - area.n0) / 1000;
 			const perKm = Math.min(overviewPx ?? 512, Math.floor(Math.sqrt(DETAIL_PIXELS / (wKm * hKm))));
 			if (perKm <= MOSAIC_PX_PER_KM) return;
-			const res = await fetch(`${this.frame.dataDir}overview.jpg`);
+			const res = await fetch(this.frame.dataUrl('overview.jpg'));
 			if (!res.ok) throw new Error(String(res.status));
 			const image = await createImageBitmap(await res.blob());
 			const mosaic = document.createElement('canvas');

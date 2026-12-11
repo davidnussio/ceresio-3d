@@ -228,7 +228,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 	const loadMap = async (ch: Chunk) => {
 		ch.mapState = 'loading';
 		try {
-			const res = await fetch(`${frame.dataDir}ortho/${ch.e / 1000}_${ch.n / 1000}.jpg`);
+			const res = await fetch(frame.dataUrl(`ortho/${ch.e / 1000}_${ch.n / 1000}.jpg`));
 			if (!res.ok) throw new Error(String(res.status));
 			const bitmap = await createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
 			if (ch.mapState !== 'loading') {

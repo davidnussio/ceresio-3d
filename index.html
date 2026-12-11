@@ -12,7 +12,10 @@
 				var id = new URLSearchParams(location.search).get('citta') || 'lugano';
 				if (!/^[a-z]+$/.test(id)) id = 'lugano';
 				var dir = 'data/' + id + '/';
-				var early = (window.__early = { id: id, meta: fetch(dir + 'meta.json'), terrain: fetch(dir + 'terrain.dem') });
+				// versione dei dati, scritta da vite.config.mjs (vedi dataUrl in src/geo.ts); senza, niente ?v=
+				var v = '__DATA_VERSION__';
+				v = /^[0-9a-f]+$/.test(v) ? '?v=' + v : '';
+				var early = (window.__early = { id: id, meta: fetch(dir + 'meta.json' + v), terrain: fetch(dir + 'terrain.dem' + v) });
 				early.meta.catch(function () {});
 				early.terrain.catch(function () {});
 			})();

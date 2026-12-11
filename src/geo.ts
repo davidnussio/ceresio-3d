@@ -1,5 +1,22 @@
 import { Matrix4, Vector3 } from 'three';
 
+/** Impronta dei dati in public/data, calcolata da vite.config.mjs. */
+declare const __DATA_VERSION__: string;
+
+/**
+ * Versione dei dati; vuota se manca, per esempio in un `pnpm dev` avviato prima che esistesse
+ * vite.config.mjs: in sviluppo la cache non conta e la pagina deve funzionare lo stesso.
+ */
+const DATA_VERSION = typeof __DATA_VERSION__ === 'string' ? __DATA_VERSION__ : '';
+
+/**
+ * Indirizzo di un file dei dati con la loro versione: dopo un deploy con dati nuovi l'indirizzo cambia
+ * e il browser non può usare quelli vecchi che ha in cache (GitHub Pages li lascia tenere 10 minuti).
+ */
+export function dataUrl(dataDir: string, name: string): string {
+	return DATA_VERSION ? `${dataDir}${name}?v=${DATA_VERSION}` : `${dataDir}${name}`;
+}
+
 export interface Meta {
 	area: { e0: number; e1: number; n0: number; n1: number };
 	step: number;
@@ -77,6 +94,11 @@ export class GeoFrame {
 	private up: [number, number, number];
 	private inv = [0, 0, 0, 0]; // affine locale (x,z) -> (dE,dN)
 	private p0 = new Vector3();
+
+	/** Indirizzo di un file della città, con la versione dei dati (vedi dataUrl). */
+	dataUrl(name: string): string {
+		return dataUrl(this.dataDir, name);
+	}
 
 	constructor(meta: Meta, heights: Float32Array, dataDir: string) {
 		this.meta = meta;

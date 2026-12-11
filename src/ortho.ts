@@ -220,7 +220,7 @@ export class Ortho {
 	private async loadOverview(anisotropy: number) {
 		for (const name of ['overview-low.jpg', 'overview.jpg']) {
 			try {
-				const res = await fetch(this.frame.dataDir + name);
+				const res = await fetch(this.frame.dataUrl(name));
 				if (!res.ok) throw new Error(String(res.status));
 				// decodifica fuori dal thread principale; capovolta qui perché le ImageBitmap ignorano flipY
 				const bitmap = await createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
