@@ -15,7 +15,7 @@ import { fromArrayBuffer } from 'geotiff';
 // Area di ogni città in LV95 (EPSG:2056), allineata al chilometro.
 // Il resto della configurazione (lago, luoghi) è in src/cities.ts.
 const CITIES = {
-	lugano: { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1099000 },
+	lugano: { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1105000 }, // a nord fino alla Capriasca (Origlio, Ponte Capriasca, Tesserete)
 	bellinzona: { e0: 2718000, e1: 2726000, n0: 1113000, n1: 1120000 },
 };
 const STEP = 4; // passo della griglia del terreno in metri
@@ -250,7 +250,8 @@ async function buildOrtho() {
 async function buildOverview() {
 	const kmE = (AREA.e1 - AREA.e0) / 1000;
 	const kmN = (AREA.n1 - AREA.n0) / 1000;
-	const px = Math.min(512, Math.floor(OVERVIEW_MAX / Math.max(kmE, kmN)));
+	// multiplo di OVERVIEW_LOW, perché anche la versione leggera abbia un numero intero di pixel
+	const px = Math.min(512, Math.floor(OVERVIEW_MAX / Math.max(kmE, kmN) / OVERVIEW_LOW) * OVERVIEW_LOW);
 	for (const [name, perKm] of [['overview.jpg', px], ['overview-low.jpg', px / OVERVIEW_LOW]]) {
 		const file = `${OUT}/${name}`;
 		if (!FORCE && (await exists(file))) continue;

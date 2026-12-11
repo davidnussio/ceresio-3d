@@ -4,10 +4,10 @@ Navigatore 3D di città ticinesi con three.js e dati swisstopo: oggi Lugano e Be
 
 ## Città
 
-| Città | Indirizzo | Area LV95 (8 × 7 km) | Lago |
+| Città | Indirizzo | Area LV95 | Lago |
 | --- | --- | --- | --- |
-| Lugano | `?citta=lugano` (predefinita) | E 2714–2722, N 1092–1099 | Ceresio a 270.75 m |
-| Bellinzona | `?citta=bellinzona` | E 2718–2726, N 1113–1120 | nessuno |
+| Lugano | `?citta=lugano` (predefinita) | E 2714–2722, N 1092–1105 (8 × 13 km, fino a Tesserete) | Ceresio a 270.75 m |
+| Bellinzona | `?citta=bellinzona` | E 2718–2726, N 1113–1120 (8 × 7 km) | nessuno |
 
 Si cambia città dal selettore in alto a destra o, sul touch, dal menu ☰: la pagina si ricarica con
 l'altra città. Ogni città ha i suoi dati in `public/data/<città>/` e il suo percorso salvato nel browser.
@@ -18,10 +18,10 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ## Dati
 
-- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per città; le quote stanno in
+- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per Bellinzona e 8 × 13 km per Lugano; le quote stanno in
   `terrain.dem`, a 16 bit (passi di circa 2 cm) e compresse: 2–3 MB invece dei 13 del Float32
-- **Ortofoto**: SWISSIMAGE via WMS: un'immagine di tutta l'area a 2 m/px (`overview.jpg`, preceduta da una
-  versione leggera a 8 m/px) e 1024 px per ogni km², caricati solo attorno alla camera; più i tile WMTS a
+- **Ortofoto**: SWISSIMAGE via WMS: un'immagine di tutta l'area al massimo di 4096 px per lato (2 m/px a Bellinzona, 3.2 a Lugano) (`overview.jpg`, preceduta da una
+  versione leggera con un quarto dei pixel per lato) e 1024 px per ogni km², caricati solo attorno alla camera; più i tile WMTS a
   50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
 - **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming, con tetti presi dalla foto aerea e facciate con finestre
@@ -35,7 +35,7 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~30 MB per città in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (30–50 MB per città in public/data)
 pnpm dev
 ```
 
