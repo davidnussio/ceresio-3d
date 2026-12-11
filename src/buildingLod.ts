@@ -22,6 +22,10 @@ import { ORTHO_GLSL, type Ortho } from './ortho';
  * qui con meshoptimizer, solo per i tile che servono e con un budget per frame.
  *
  * L'errore massimo di ogni livello vale circa un pixel alla distanza in cui entra.
+ *
+ * Memoria: i livelli semplificati stanno solo sulla GPU (la copia in memoria si libera dopo l'invio).
+ * Il livello completo resta in memoria, perché serve alle collisioni e a generare gli altri, ma
+ * lascia la GPU quando non è mostrato da RELEASE_SECONDS: three.js lo rimanda da solo se torna visibile.
  */
 const LEVELS = [
 	{ from: 0, error: 0 }, // completo
@@ -32,12 +36,15 @@ const HIDE_BEYOND = 7000; // m: oltre, la foschia li copre comunque
 const IDENTITY = new Matrix4();
 const HYSTERESIS = 60; // m, per non alternare livelli al confine
 const BUDGET_MS = 5; // tempo massimo di semplificazione per frame
+const RELEASE_SECONDS = 10; // dopo quanto il livello completo non mostrato lascia la GPU
 const ROOF_UP = 0.3; // una faccia è "tetto" se la normale punta in alto più di così
 
 interface TileLod {
 	scene: Object3D;
 	meshes: (Mesh | null)[]; // uno per livello
 	level: number;
+	hidden0: number; // secondi da quando il livello completo non è mostrato
+	onGpu0: boolean; // il livello completo è (o sta per essere) sulla GPU
 	// dati per la semplificazione, liberati quando tutti i livelli sono pronti
 	positions: Float32Array | null;
 	indices: Uint32Array | null;
@@ -141,6 +148,18 @@ if ( vInfo.w > 0.5 ) {
 	bMetal = 0.7 * glazing * detail;
 }
 `;
+
+/** Normali a 8 bit per componente: 3 byte per vertice invece di 12, in memoria e sulla GPU. */
+function packNormals(normals: ArrayLike<number>): BufferAttribute {
+	const out = new Int8Array(normals.length);
+	for (let i = 0; i < out.length; i++) out[i] = Math.round(normals[i] * 127);
+	return new BufferAttribute(out, 3, true);
+}
+
+/** Dopo l'invio alla GPU la copia in memoria dei livelli semplificati non serve più. */
+function freeAfterUpload(this: BufferAttribute) {
+	(this as { array: unknown }).array = null;
+}
 
 export class BuildingLod {
 	private ready = false;
@@ -311,6 +330,7 @@ export class BuildingLod {
 		}
 		geom.setAttribute('aLv', new BufferAttribute(lv, 2));
 		geom.setAttribute('aInfo', new BufferAttribute(info, 4));
+		geom.setAttribute('normal', packNormals(nor));
 		geom.computeBoundingSphere();
 		const full = new Mesh(geom, this.smooth);
 		full.name = 'buildings_lod0';
@@ -322,6 +342,8 @@ export class BuildingLod {
 			scene,
 			meshes: [full, null, null],
 			level: 0,
+			hidden0: 0,
+			onGpu0: true,
 			positions: pos,
 			indices: idx,
 			lv,
@@ -372,7 +394,9 @@ export class BuildingLod {
 		geom.setAttribute('aLv', new BufferAttribute(gl, 2));
 		geom.setAttribute('aInfo', new BufferAttribute(gi, 4));
 		geom.computeVertexNormals();
+		geom.setAttribute('normal', packNormals(geom.attributes.normal.array));
 		geom.computeBoundingSphere();
+		for (const attribute of Object.values(geom.attributes)) (attribute as BufferAttribute).onUpload(freeAfterUpload);
 		const mesh = new Mesh(geom, this.flat);
 		mesh.name = `buildings_lod${level}`;
 		mesh.userData.noCollide = true;
@@ -391,7 +415,7 @@ export class BuildingLod {
 	}
 
 	/** Sceglie il livello di ogni tile in base alla distanza dalla camera. */
-	update(cameraPos: Vector3) {
+	update(cameraPos: Vector3, dt = 1 / 60) {
 		const queue = this.queue;
 		queue.length = 0;
 		for (const scene of this.tiles.group.children) {
@@ -419,6 +443,15 @@ export class BuildingLod {
 			while (show > 0 && !t.meshes[show]) show--;
 			t.level = show;
 			t.meshes.forEach((m, l) => m && (m.visible = !hide && l === show));
+
+			// il livello completo non mostrato lascia la GPU; i dati restano qui per collisioni e ritorno
+			if (show === 0 && !hide) {
+				t.hidden0 = 0;
+				t.onGpu0 = true;
+			} else if (t.onGpu0 && (t.hidden0 += dt) > RELEASE_SECONDS) {
+				t.meshes[0]!.geometry.dispose();
+				t.onGpu0 = false;
+			}
 		}
 
 		if (!this.ready || !queue.length) return;

@@ -1,6 +1,6 @@
 import { TilesRenderer } from '3d-tiles-renderer';
 import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
-import { Box3, type Camera, type Object3D, Sphere, Vector3, type WebGLRenderer } from 'three';
+import { Box3, type Camera, type Mesh, type Object3D, Sphere, Vector3, type WebGLRenderer } from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import type { Lit } from './atmosphere';
 import { BuildingLod } from './buildingLod';
@@ -40,7 +40,10 @@ export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGL
 		scene.userData.sphere = new Sphere(c.clone(), box.getSize(size).length() / 2);
 		const { e, n } = frame.toLV95(c.x, c.z);
 		if (!frame.contains(e, n)) {
+			// fuori dall'area non si vede e non serve alle collisioni: resta il tile vuoto, senza geometrie
 			scene.visible = false;
+			scene.traverse((o) => (o as Mesh).geometry?.dispose());
+			scene.clear();
 			return;
 		}
 		lod.prepare(scene, tiles.group.matrix);

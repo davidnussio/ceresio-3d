@@ -68,6 +68,8 @@ export function createLake(
 	maxAnisotropy = 8,
 	/** Avvolge il passaggio di riflessione, per nascondere oggetti costosi solo lì. */
 	wrapReflection?: (render: () => void) => void,
+	/** Lato in pixel dell'immagine riflessa: le onde la deformano, sui telefoni ne basta metà. */
+	reflectionSize = 1024,
 ) {
 	const { area } = frame.meta;
 	const SPACING = 100;
@@ -102,8 +104,8 @@ export function createLake(
 	geom.computeVertexNormals();
 
 	const water = new Water(geom, {
-		textureWidth: 1024,
-		textureHeight: 1024,
+		textureWidth: reflectionSize,
+		textureHeight: reflectionSize,
 		waterNormals: makeWaterNormals(),
 		sunDirection: sunDirection.clone().normalize(),
 		sunColor: new Color(0xfff4e0),

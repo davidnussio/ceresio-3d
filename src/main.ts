@@ -119,6 +119,7 @@ async function main() {
 			? undefined
 			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
 					withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
+					handheld ? 512 : 1024,
 				);
 	if (lake) {
 		scene.add(lake.mesh);
@@ -286,7 +287,7 @@ async function main() {
 		terrain.update(camera, innerHeight);
 		atmosphere.update(dt);
 		buildings.update();
-		buildingLod.update(camera.position);
+		buildingLod.update(camera.position, dt);
 		trees.update();
 		const here = frame.toLV95(camera.position.x, camera.position.z);
 		camera.getWorldDirection(view);
