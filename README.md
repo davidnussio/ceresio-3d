@@ -60,7 +60,7 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | Clic | cattura il mouse (Esc per liberarlo) |
 | Trascina | guarda intorno senza catturare |
 | W A S D / frecce | muoviti |
-| Spazio · E / Q · C | sali / scendi (in modalità cammina Spazio salta) |
+| Spazio · E / Q | sali / scendi (in modalità cammina Spazio salta) |
 | Shift | veloce |
 | Rotella · due dita o pizzico sul trackpad | velocità di volo |
 | G | volo / cammina |
@@ -68,11 +68,31 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | B | mostra / nascondi edifici |
 | 1 – 5 | punti di interesse della città |
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
-| M | mappa grande: clic per spostarti in quel punto |
+| M | mappa grande: clic per spostarti in quel punto, rotella o pizzico per lo zoom, trascina (o due dita sul trackpad) per scorrerla; Esc, M o un clic fuori la chiudono |
+| C | copia negli appunti il link che riapre la scena in questo punto, con la stessa vista (vedi sotto) |
 | L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
 | O | carica un modello `.glb` (si può anche trascinare il file sulla pagina) |
 | J · K | modello: portalo nel punto guardato / passa all'animazione successiva |
 | H | nascondi / mostra aiuto, barra di stato e pannello del percorso (anche durante il percorso) |
+
+### Aprire la scena in un punto
+
+Con `e` e `n` (coordinate LV95) nell'indirizzo si parte da quel punto invece che dal luogo predefinito:
+
+```
+?e=2717230&n=1095640&quota=276&rotta=350&incl=4
+?citta=bellinzona&e=2722250&n=1116955
+```
+
+| Parametro | Significato |
+| --- | --- |
+| `e`, `n` | coordinate LV95 del punto (vanno bene anche `E` e `N` maiuscole e i numeri scritti `2'717'230`) |
+| `quota` | quota in m s.l.m.; se manca si parte in volo 150 m sopra il terreno, se è sotto il terreno si parte a piedi |
+| `rotta` | direzione dello sguardo in gradi di bussola: 0 = nord, 90 = est (predefinita 0) |
+| `incl` | inclinazione dello sguardo in gradi, negativa verso il basso (predefinita −15) |
+
+Il tasto C (sul touch la voce «🔗 Copia link a questo punto» del menu) copia negli appunti l'indirizzo completo del
+punto in cui ci si trova. Coordinate fuori dall'area della città vengono ignorate.
 
 ### Smartphone e tablet
 
@@ -84,8 +104,8 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, modello .glb, luce e meteo, altra città, info sì / no, aiuto |
-| Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, link a questo punto, percorso, edifici, modello .glb, luce e meteo, altra città, info sì / no, aiuto |
+| Tocco sulla minimappa | la allarga; pizzica per lo zoom, trascina per spostarla, un tocco porta in quel punto, un tocco fuori la chiude |
 
 Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci). Sui dispositivi touch la
 scena usa al massimo 1.5 pixel per punto e ombre a 1024 px, per GPU e batteria.

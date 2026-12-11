@@ -62,5 +62,48 @@ export function currentCity(): City {
 export function cityUrl(city: City): string {
 	const url = new URL(location.href);
 	url.searchParams.set('citta', city.id);
+	for (const key of POSITION_KEYS) url.searchParams.delete(key); // la posizione vale solo per la città di prima
 	return url.pathname + url.search;
+}
+
+/**
+ * Posizione della camera scritta nell'indirizzo: `e` e `n` in LV95, `quota` in m s.l.m.,
+ * `rotta` in gradi di bussola (0 = nord, 90 = est), `incl` in gradi (negativa = verso il basso).
+ */
+export interface UrlPosition {
+	e: number;
+	n: number;
+	/** Se manca decide chi la legge (un volo sopra il punto). */
+	quota?: number;
+	rotta: number;
+	incl: number;
+}
+
+const POSITION_KEYS = ['e', 'n', 'E', 'N', 'quota', 'rotta', 'incl'];
+
+/** Posizione chiesta con `?e=…&n=…` nell'indirizzo; `null` se mancano le coordinate. */
+export function urlPosition(): UrlPosition | null {
+	const params = new URLSearchParams(location.search);
+	// i numeri valgono anche scritti come nella barra di stato: 2'717'600
+	const num = (...keys: string[]) => {
+		const raw = keys.map((k) => params.get(k)).find((v) => v !== null);
+		const value = raw ? Number(raw.replace(/['’\s]/g, '')) : Number.NaN;
+		return Number.isFinite(value) ? value : undefined;
+	};
+	const e = num('e', 'E'); // E e N maiuscole: come le scrive map.geo.admin.ch
+	const n = num('n', 'N');
+	if (e === undefined || n === undefined) return null;
+	return { e, n, quota: num('quota'), rotta: num('rotta') ?? 0, incl: num('incl') ?? -15 };
+}
+
+/** Indirizzo completo della pagina che riapre la scena in quella posizione. */
+export function positionUrl(p: Required<UrlPosition>): string {
+	const url = new URL(location.href);
+	for (const key of POSITION_KEYS) url.searchParams.delete(key);
+	url.searchParams.set('e', String(Math.round(p.e)));
+	url.searchParams.set('n', String(Math.round(p.n)));
+	url.searchParams.set('quota', String(Math.round(p.quota * 10) / 10));
+	url.searchParams.set('rotta', String(Math.round(p.rotta)));
+	url.searchParams.set('incl', String(Math.round(p.incl)));
+	return url.href;
 }

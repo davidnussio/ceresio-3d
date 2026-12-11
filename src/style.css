@@ -75,6 +75,13 @@ body.locked #crosshair { display: block; }
 	right: 50%; bottom: 50%; transform: translate(50%, 50%);
 	cursor: crosshair; z-index: 5;
 }
+#minimap.big canvas { touch-action: none; }
+#minimap.big.dragging { cursor: grabbing; }
+#minimap-backdrop {
+	position: fixed; inset: 0; z-index: 5; display: none;
+	background: rgb(10 14 20 / 0.35);
+}
+#minimap-backdrop.open { display: block; }
 
 #tour {
 	position: fixed; left: 50%; top: 16px; transform: translateX(-50%);

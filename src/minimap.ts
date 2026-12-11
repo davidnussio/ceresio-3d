@@ -1,11 +1,17 @@
 import type { PerspectiveCamera } from 'three';
-import type { NavigatorControls } from './controls';
+import { isWheelNotch, type NavigatorControls } from './controls';
 import type { GeoFrame } from './geo';
 
-const MOSAIC_PX_PER_KM = 160; // risoluzione del mosaico di ortofoto
+const MOSAIC_PX_PER_KM = 160; // risoluzione del mosaico di ortofoto finché la mappa resta piccola
 const SMALL_SIZE = 210; // px, lato della minimappa
 const SMALL_WINDOW = 2500; // m inquadrati dalla minimappa
 const REDRAW_MS = 66;
+const MIN_MPP = 1.5; // m per pixel CSS allo zoom massimo della mappa grande
+const WHEEL_ZOOM = 1.3; // fattore di uno scatto di rotella
+const CLICK_SLOP = 6; // px: oltre, è un trascinamento e non un clic
+const SCALES = [2000, 1000, 500, 200, 100, 50]; // m, lunghezze possibili della scala
+// Pixel del mosaico dettagliato, caricato alla prima apertura della mappa grande
+const DETAIL_PIXELS = matchMedia('(pointer: coarse)').matches ? 4e6 : 16e6;
 
 interface PlaceName {
 	name: string;
@@ -29,19 +35,30 @@ const NAME_STYLE: Record<PlaceName['kind'], { font: string; color: string }> = {
 /**
  * Minimappa con l'ortofoto: in piccolo segue la posizione (nord in alto),
  * con M si allarga a tutta l'area e un clic porta in quel punto.
+ * Da grande si ingrandisce (rotella, pizzico) e si sposta (trascinando o con due dita
+ * sul trackpad); Esc, M o un clic fuori la chiudono.
  */
 export class Minimap {
 	private mosaic = document.createElement('canvas');
 	private canvas = document.createElement('canvas');
 	private ctx: CanvasRenderingContext2D;
 	private root = document.createElement('div');
+	private backdrop = document.createElement('div');
 	private big = false;
 	private last = 0;
 	private dpr = Math.min(devicePixelRatio, 2);
 	private names: PlaceName[] = [];
+	// Mappa grande: ingrandimento (1 = tutta l'area) e centro in LV95
+	private zoom = 1;
+	private ce = 0;
+	private cn = 0;
+	private pointers = new Map<number, { x: number; y: number }>();
+	private moved = 0;
+	private detail: 'no' | 'loading' | 'done' = 'no';
 
 	/** Ortofoto di tutta l'area (riga 0 = sud, come la fornisce `Ortho.onOverview`): diventa lo sfondo. */
 	setOverview(image: ImageBitmap) {
+		if (this.detail === 'done') return; // c'è già il mosaico dettagliato
 		const { width, height } = this.mosaic;
 		const ctx = this.mosaic.getContext('2d')!;
 		ctx.save();
@@ -79,7 +96,10 @@ export class Minimap {
 		this.root.id = 'minimap';
 		this.root.title = 'M: mappa grande';
 		this.root.appendChild(this.canvas);
-		document.body.appendChild(this.root);
+		// sotto la mappa grande: copre la scena, così un clic fuori chiude e basta
+		this.backdrop.id = 'minimap-backdrop';
+		this.backdrop.addEventListener('click', () => this.big && this.toggle());
+		document.body.append(this.backdrop, this.root);
 		this.ctx = this.canvas.getContext('2d')!;
 		this.resize();
 
@@ -87,18 +107,158 @@ export class Minimap {
 		window.addEventListener('keydown', (ev) => {
 			if (ev.code === 'KeyM') this.toggle();
 		});
+		// Esc chiude solo la mappa: in cattura, prima che lo vedano il percorso o i pannelli
+		window.addEventListener(
+			'keydown',
+			(ev) => {
+				if (ev.code !== 'Escape' || !this.big) return;
+				ev.stopImmediatePropagation();
+				this.toggle();
+			},
+			{ capture: true },
+		);
 		this.canvas.addEventListener('click', (ev) => {
 			if (!this.big) {
 				this.toggle();
 				return;
 			}
-			const r = this.canvas.getBoundingClientRect();
-			const { e, n } = this.toLV95((ev.clientX - r.left) * this.dpr, (ev.clientY - r.top) * this.dpr);
+			if (this.moved > CLICK_SLOP) return; // era un trascinamento
+			const [px, py] = this.toCanvas(ev);
+			const { e, n } = this.toLV95(px, py);
 			if (this.frame.contains(e, n)) {
 				this.onTeleport?.(e, n);
 				this.toggle();
 			}
 		});
+		this.bindPanZoom();
+	}
+
+	/** Mappa grande: trascinare sposta, rotella e pizzico ingrandiscono attorno al puntatore. */
+	private bindPanZoom() {
+		const { canvas, pointers } = this;
+		const spread = () => {
+			const [a, b] = [...pointers.values()];
+			return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+		};
+		canvas.addEventListener('pointerdown', (ev) => {
+			if (!this.big || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+			canvas.setPointerCapture(ev.pointerId);
+			pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+			if (pointers.size === 1) this.moved = 0;
+		});
+		canvas.addEventListener('pointermove', (ev) => {
+			const p = pointers.get(ev.pointerId);
+			if (!p) return;
+			const before = pointers.size === 2 ? spread() : null;
+			const dx = ev.clientX - p.x;
+			const dy = ev.clientY - p.y;
+			p.x = ev.clientX;
+			p.y = ev.clientY;
+			if (before) {
+				const after = spread();
+				this.moved = Infinity;
+				this.pan(after.x - before.x, after.y - before.y);
+				if (before.d > 0 && after.d > 0) this.zoomAt(after.x, after.y, after.d / before.d);
+			} else if (pointers.size === 1) {
+				this.moved += Math.abs(dx) + Math.abs(dy);
+				if (this.moved > CLICK_SLOP) this.pan(dx, dy);
+				this.root.classList.toggle('dragging', this.moved > CLICK_SLOP);
+			}
+		});
+		const release = (ev: PointerEvent) => {
+			if (!pointers.delete(ev.pointerId)) return;
+			if (pointers.size === 0) this.root.classList.remove('dragging');
+		};
+		canvas.addEventListener('pointerup', release);
+		canvas.addEventListener('pointercancel', release);
+		canvas.addEventListener(
+			'wheel',
+			(ev) => {
+				if (!this.big) return;
+				ev.preventDefault();
+				if (isWheelNotch(ev)) this.zoomAt(ev.clientX, ev.clientY, WHEEL_ZOOM ** -Math.sign(ev.deltaY));
+				else if (ev.ctrlKey) this.zoomAt(ev.clientX, ev.clientY, Math.exp(-ev.deltaY * 0.01)); // pizzico sul trackpad
+				else this.pan(-ev.deltaX, -ev.deltaY); // due dita sul trackpad
+			},
+			{ passive: false },
+		);
+	}
+
+	/** Da un evento del puntatore ai pixel del canvas. */
+	private toCanvas(ev: { clientX: number; clientY: number }) {
+		const r = this.canvas.getBoundingClientRect();
+		return [(ev.clientX - r.left) * this.dpr, (ev.clientY - r.top) * this.dpr];
+	}
+
+	/** Metri per pixel del canvas con tutta l'area inquadrata. */
+	private fitMpp() {
+		const { area } = this.frame.meta;
+		return (area.e1 - area.e0) / this.canvas.width;
+	}
+
+	/** Tiene lo zoom nei limiti e la finestra dentro l'area. */
+	private clampView() {
+		const { area } = this.frame.meta;
+		const maxZoom = Math.max(1, (this.fitMpp() * this.dpr) / MIN_MPP);
+		this.zoom = Math.min(Math.max(this.zoom, 1), maxZoom);
+		const mpp = this.fitMpp() / this.zoom;
+		const halfE = (this.canvas.width / 2) * mpp;
+		const halfN = (this.canvas.height / 2) * mpp;
+		this.ce = Math.min(Math.max(this.ce, area.e0 + halfE), area.e1 - halfE);
+		this.cn = Math.min(Math.max(this.cn, area.n0 + halfN), area.n1 - halfN);
+		this.last = 0; // ridisegna al prossimo fotogramma
+	}
+
+	/** Sposta la mappa grande di (dx, dy) pixel CSS, come un trascinamento. */
+	private pan(dx: number, dy: number) {
+		const mpp = (this.fitMpp() / this.zoom) * this.dpr;
+		this.ce -= dx * mpp;
+		this.cn += dy * mpp;
+		this.clampView();
+	}
+
+	/** Ingrandisce di `factor` tenendo fermo il punto sotto (clientX, clientY). */
+	private zoomAt(clientX: number, clientY: number, factor: number) {
+		const [px, py] = this.toCanvas({ clientX, clientY });
+		const anchor = this.toLV95(px, py);
+		this.zoom *= factor;
+		this.clampView(); // prima i limiti dello zoom, poi il centro
+		const mpp = this.fitMpp() / this.zoom;
+		this.ce = anchor.e - (px - this.canvas.width / 2) * mpp;
+		this.cn = anchor.n + (py - this.canvas.height / 2) * mpp;
+		this.clampView();
+	}
+
+	/**
+	 * Ortofoto d'insieme a risoluzione piena per la mappa grande: si scarica (dalla cache
+	 * del browser) solo alla prima apertura, così chi non apre la mappa non ne paga la memoria.
+	 */
+	private async loadDetail() {
+		if (this.detail !== 'no') return;
+		this.detail = 'loading';
+		try {
+			const { area, overviewPx } = this.frame.meta;
+			const wKm = (area.e1 - area.e0) / 1000;
+			const hKm = (area.n1 - area.n0) / 1000;
+			const perKm = Math.min(overviewPx ?? 512, Math.floor(Math.sqrt(DETAIL_PIXELS / (wKm * hKm))));
+			if (perKm <= MOSAIC_PX_PER_KM) return;
+			const res = await fetch(`${this.frame.dataDir}overview.jpg`);
+			if (!res.ok) throw new Error(String(res.status));
+			const image = await createImageBitmap(await res.blob());
+			const mosaic = document.createElement('canvas');
+			mosaic.width = Math.round(wKm * perKm);
+			mosaic.height = Math.round(hKm * perKm);
+			const ctx = mosaic.getContext('2d')!;
+			ctx.imageSmoothingQuality = 'high';
+			ctx.drawImage(image, 0, 0, mosaic.width, mosaic.height);
+			image.close();
+			this.mosaic = mosaic;
+			this.detail = 'done';
+			this.last = 0;
+		} catch (err) {
+			this.detail = 'no'; // si riprova alla prossima apertura
+			console.warn('Mappa grande: ortofoto dettagliata non caricata', err);
+		}
 	}
 
 	get isBig() {
@@ -108,7 +268,18 @@ export class Minimap {
 	toggle() {
 		this.big = !this.big;
 		this.root.classList.toggle('big', this.big);
-		if (this.big && document.pointerLockElement) document.exitPointerLock();
+		this.root.classList.remove('dragging');
+		this.backdrop.classList.toggle('open', this.big);
+		this.root.title = this.big ? '' : 'M: mappa grande';
+		this.pointers.clear();
+		if (this.big) {
+			if (document.pointerLockElement) document.exitPointerLock();
+			const { area } = this.frame.meta;
+			this.zoom = 1;
+			this.ce = (area.e0 + area.e1) / 2;
+			this.cn = (area.n0 + area.n1) / 2;
+			void this.loadDetail();
+		}
 		this.resize();
 	}
 
@@ -127,19 +298,13 @@ export class Minimap {
 		this.canvas.style.height = `${h}px`;
 		this.canvas.width = Math.round(w * this.dpr);
 		this.canvas.height = Math.round(h * this.dpr);
+		if (this.big) this.clampView();
 		this.last = 0;
 	}
 
 	/** Finestra visibile in LV95: centro e metri per pixel del canvas. */
 	private view() {
-		const { area } = this.frame.meta;
-		if (this.big) {
-			return {
-				ce: (area.e0 + area.e1) / 2,
-				cn: (area.n0 + area.n1) / 2,
-				mpp: (area.e1 - area.e0) / this.canvas.width,
-			};
-		}
+		if (this.big) return { ce: this.ce, cn: this.cn, mpp: this.fitMpp() / this.zoom };
 		const { e, n } = this.frame.toLV95(this.camera.position.x, this.camera.position.z);
 		return { ce: e, cn: n, mpp: SMALL_WINDOW / this.canvas.width };
 	}
@@ -156,7 +321,7 @@ export class Minimap {
 	 * Etichette dei toponimi, in ordine di priorità: si salta quella che
 	 * si sovrapporrebbe a una già disegnata, alla freccia o agli indicatori.
 	 */
-	private drawNames(toPx: (e: number, n: number) => number[], px: number, py: number) {
+	private drawNames(toPx: (e: number, n: number) => number[], px: number, py: number, scaleLen: number, hintWidth: number) {
 		const { ctx, canvas } = this;
 		const s = this.dpr;
 		const W = canvas.width;
@@ -165,9 +330,9 @@ export class Minimap {
 		const taken: [number, number, number, number][] = [
 			[px - 14 * s, py - 14 * s, px + 14 * s, py + 14 * s], // freccia
 			[W - 26 * s, 0, W, 26 * s], // nord
-			[0, H - 24 * s, 110 * s, H], // scala
+			[0, H - 24 * s, scaleLen + 60 * s, H], // scala
 		];
-		if (this.big) taken.push([W / 2 - 170 * s, 0, W / 2 + 170 * s, 28 * s]);
+		if (hintWidth) taken.push([(W - hintWidth) / 2 - 8 * s, 0, (W + hintWidth) / 2 + 8 * s, 28 * s]);
 		const free = (r: [number, number, number, number]) =>
 			r[0] >= 0 && r[1] >= 0 && r[2] <= W && r[3] <= H &&
 			!taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]);
@@ -223,19 +388,38 @@ export class Minimap {
 
 		ctx.fillStyle = '#1b2530';
 		ctx.fillRect(0, 0, W, H);
-		// ritaglio del mosaico corrispondente alla finestra
-		const [x0, y0] = toPx(area.e0, area.n1);
-		const [x1, y1] = toPx(area.e1, area.n0);
-		ctx.imageSmoothingQuality = 'high';
-		ctx.drawImage(this.mosaic, x0, y0, x1 - x0, y1 - y0);
+		// ritaglio del mosaico corrispondente alla finestra (solo la parte visibile: da
+		// ingrandita, l'area intera sarebbe decine di volte più grande del canvas)
+		const mx = this.mosaic.width / (area.e1 - area.e0); // pixel del mosaico per metro
+		const my = this.mosaic.height / (area.n1 - area.n0);
+		const w0 = Math.max(area.e0, v.ce - (W / 2) * v.mpp);
+		const w1 = Math.min(area.e1, v.ce + (W / 2) * v.mpp);
+		const s0 = Math.max(area.n0, v.cn - (H / 2) * v.mpp);
+		const s1 = Math.min(area.n1, v.cn + (H / 2) * v.mpp);
+		if (w1 > w0 && s1 > s0) {
+			const [x0, y0] = toPx(w0, s1);
+			const [x1, y1] = toPx(w1, s0);
+			ctx.imageSmoothingQuality = 'high';
+			ctx.drawImage(this.mosaic, (w0 - area.e0) * mx, (area.n1 - s1) * my, (w1 - w0) * mx, (s1 - s0) * my, x0, y0, x1 - x0, y1 - y0);
+		}
+
+		const s = this.dpr;
+		const scaleM = this.big ? (SCALES.find((m) => m / v.mpp <= 220 * s) ?? SCALES[SCALES.length - 1]) : 500;
+		const len = scaleM / v.mpp;
+		ctx.font = `600 ${11 * s}px system-ui, sans-serif`;
+		const hints = document.body.classList.contains('touch')
+			? ['Tocca: vai lì · pizzica: zoom · trascina: sposta', 'Tocca un punto per andarci']
+			: ['Clic: vai lì · rotella: zoom · trascina: sposta · Esc: chiudi', 'Clic: vai lì · Esc: chiudi'];
+		// la prima che ci sta, lasciando libero l'angolo del nord
+		const hint = this.big ? hints.find((t) => ctx.measureText(t).width <= W - 64 * s) : undefined;
+		const hintWidth = hint ? ctx.measureText(hint).width : 0;
 
 		const { e, n } = this.frame.toLV95(this.camera.position.x, this.camera.position.z);
 		const [px, py] = toPx(e, n);
-		this.drawNames(toPx, px, py);
+		this.drawNames(toPx, px, py, len, hintWidth);
 
 		// posizione e cono di vista
 		const heading = -this.controls.yaw; // 0 = nord, orario
-		const s = this.dpr;
 		const halfFov = Math.atan(Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect);
 		const coneLen = (this.big ? 40 : 55) * s;
 		ctx.save();
@@ -275,8 +459,6 @@ export class Minimap {
 		ctx.fillStyle = '#fff';
 		ctx.fillText('N', W - 14 * s, 14.5 * s);
 
-		const scaleM = this.big ? 1000 : 500;
-		const len = scaleM / v.mpp;
 		const sx = 10 * s;
 		const sy = H - 12 * s;
 		ctx.strokeStyle = '#fff';
@@ -292,9 +474,9 @@ export class Minimap {
 		ctx.textAlign = 'left';
 		ctx.fillStyle = '#fff';
 		ctx.fillText(scaleM >= 1000 ? `${scaleM / 1000} km` : `${scaleM} m`, sx + len + 5 * s, sy - 2 * s);
-		if (this.big) {
+		if (hint) {
 			ctx.textAlign = 'center';
-			ctx.fillText('Clic per andare in quel punto · M per chiudere', W / 2, 16 * s);
+			ctx.fillText(hint, W / 2, 16 * s);
 		}
 		ctx.shadowBlur = 0;
 	}

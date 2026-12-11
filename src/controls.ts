@@ -26,6 +26,12 @@ const WHEEL_BURST = 2;
 let wheelBudget = WHEEL_BURST;
 let wheelTime = 0;
 
+/** Vero per la rotella a scatti di un mouse, falso per lo scorrimento continuo di un trackpad. */
+export function isWheelNotch(e: WheelEvent): boolean {
+	const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+	return e.deltaMode !== 0 || (!!legacy && legacy % 120 === 0);
+}
+
 /**
  * Traduce un evento della rotella in "scatti" (positivo = avanti / più veloce), uguali per
  * mouse e trackpad. Un trackpad manda decine di eventi per gesto, più quelli dell'inerzia:
@@ -33,10 +39,9 @@ let wheelTime = 0;
  * Qui contano in proporzione allo spostamento, e in ogni caso c'è un tetto al secondo.
  */
 export function wheelSteps(e: WheelEvent): number {
-	const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
 	let steps: number;
 	if (e.ctrlKey) steps = -e.deltaY / 12; // pizzico sul trackpad: rotella con ctrlKey e valori piccoli
-	else if (e.deltaMode !== 0 || (legacy && legacy % 120 === 0)) steps = -Math.sign(e.deltaY); // rotella a scatti
+	else if (isWheelNotch(e)) steps = -Math.sign(e.deltaY); // rotella a scatti
 	else steps = -e.deltaY / 200; // scorrimento a due dita, in pixel
 	steps = MathUtils.clamp(steps, -1, 1);
 
@@ -181,7 +186,7 @@ export class NavigatorControls {
 		const target = new Vector3();
 
 		if (this.mode === 'volo') {
-			const up = MathUtils.clamp(this.axis(['Space', 'KeyE'], ['KeyQ', 'KeyC']) + a.up, -1, 1);
+			const up = MathUtils.clamp(this.axis(['Space', 'KeyE'], ['KeyQ']) + a.up, -1, 1);
 			const cp = Math.cos(this.pitch);
 			// avanti segue lo sguardo (anche in verticale)
 			target.set(-sinY * cp * fwd + cosY * side, Math.sin(this.pitch) * fwd + up, -cosY * cp * fwd - sinY * side);
