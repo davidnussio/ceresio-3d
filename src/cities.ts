@@ -81,29 +81,38 @@ export interface UrlPosition {
 
 const POSITION_KEYS = ['e', 'n', 'E', 'N', 'quota', 'rotta', 'incl'];
 
-/** Posizione chiesta con `?e=…&n=…` nell'indirizzo; `null` se mancano le coordinate. */
-export function urlPosition(): UrlPosition | null {
-	const params = new URLSearchParams(location.search);
-	// i numeri valgono anche scritti come nella barra di stato: 2'717'600
-	const num = (...keys: string[]) => {
-		const raw = keys.map((k) => params.get(k)).find((v) => v !== null);
+/**
+ * Punti chiesti con `?e=…&n=…` nell'indirizzo, nell'ordine in cui sono scritti: vuoto se mancano
+ * le coordinate. Il gruppo di parametri si può ripetere (`…&e=…&n=…&e=…&n=…`): il primo punto è
+ * la partenza, l'ultimo l'arrivo. Un punto nuovo comincia quando un parametro si ripete.
+ */
+export function urlPositions(): UrlPosition[] {
+	const groups: Record<string, number>[] = [];
+	for (const [rawKey, raw] of new URLSearchParams(location.search)) {
+		// E e N maiuscole: come le scrive map.geo.admin.ch
+		const key = rawKey === 'E' || rawKey === 'N' ? rawKey.toLowerCase() : rawKey;
+		if (!POSITION_KEYS.includes(key)) continue;
+		// i numeri valgono anche scritti come nella barra di stato: 2'717'600
 		const value = raw ? Number(raw.replace(/['’\s]/g, '')) : Number.NaN;
-		return Number.isFinite(value) ? value : undefined;
-	};
-	const e = num('e', 'E'); // E e N maiuscole: come le scrive map.geo.admin.ch
-	const n = num('n', 'N');
-	if (e === undefined || n === undefined) return null;
-	return { e, n, quota: num('quota'), rotta: num('rotta') ?? 0, incl: num('incl') ?? -15 };
+		if (!Number.isFinite(value)) continue;
+		if (!groups.length || key in groups[groups.length - 1]) groups.push({});
+		groups[groups.length - 1][key] = value;
+	}
+	return groups
+		.filter((g) => 'e' in g && 'n' in g)
+		.map((g) => ({ e: g.e, n: g.n, quota: g.quota, rotta: g.rotta ?? 0, incl: g.incl ?? -15 }));
 }
 
-/** Indirizzo completo della pagina che riapre la scena in quella posizione. */
-export function positionUrl(p: Required<UrlPosition>): string {
+/** Indirizzo completo della pagina che riapre la scena in quel punto; con più punti, sul percorso che li unisce. */
+export function positionUrl(points: Required<UrlPosition>[]): string {
 	const url = new URL(location.href);
 	for (const key of POSITION_KEYS) url.searchParams.delete(key);
-	url.searchParams.set('e', String(Math.round(p.e)));
-	url.searchParams.set('n', String(Math.round(p.n)));
-	url.searchParams.set('quota', String(Math.round(p.quota * 10) / 10));
-	url.searchParams.set('rotta', String(Math.round(p.rotta)));
-	url.searchParams.set('incl', String(Math.round(p.incl)));
+	for (const p of points) {
+		url.searchParams.append('e', String(Math.round(p.e)));
+		url.searchParams.append('n', String(Math.round(p.n)));
+		url.searchParams.append('quota', String(Math.round(p.quota * 10) / 10));
+		url.searchParams.append('rotta', String(Math.round(p.rotta)));
+		url.searchParams.append('incl', String(Math.round(p.incl)));
+	}
 	return url.href;
 }

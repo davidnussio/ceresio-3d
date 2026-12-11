@@ -70,6 +70,7 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto, rotella o pizzico per lo zoom, trascina (o due dita sul trackpad) per scorrerla; Esc, M o un clic fuori la chiudono |
 | C | copia negli appunti il link che riapre la scena in questo punto, con la stessa vista (vedi sotto) |
+| Maiusc+C | aggiunge questo punto al link copiato: il primo è la partenza, l'ultimo l'arrivo |
 | L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
 | O | carica un modello `.glb` (si può anche trascinare il file sulla pagina) |
 | J · K | modello: portalo nel punto guardato / passa all'animazione successiva |
@@ -93,6 +94,25 @@ Con `e` e `n` (coordinate LV95) nell'indirizzo si parte da quel punto invece che
 
 Il tasto C (sul touch la voce «🔗 Copia link a questo punto» del menu) copia negli appunti l'indirizzo completo del
 punto in cui ci si trova. Coordinate fuori dall'area della città vengono ignorate.
+
+#### Partenza e arrivo
+
+Il gruppo di parametri si può ripetere: il primo punto è la partenza, l'ultimo l'arrivo, quelli in mezzo le tappe.
+Basta incollare in fondo a un link copiato i parametri di un altro, uniti da `&`:
+
+```
+?e=2717230&n=1095640&quota=276&rotta=350&incl=4&e=2719960&n=1096460&quota=950&rotta=250&incl=-14
+?e=2717230&n=1095640&e=2719960&n=1096460
+```
+
+Con due o più punti la pagina si apre sul [percorso](#percorso-disegnato) che li unisce, visto dall'alto e pronto a
+partire: si sceglie la modalità e si preme Invio. Del percorso contano solo `e` e `n` (quota e sguardo li decide la
+modalità); uscendo con Esc si torna alla vista del primo punto. Un percorso arrivato da un link non sostituisce
+quello salvato nel browser, a meno di modificarlo.
+
+Per comporre il link senza scriverlo: C nel punto di partenza, poi Maiusc+C in ogni tappa e all'arrivo (sul touch
+«➕ Aggiungi questo punto al link»). Ogni volta negli appunti c'è il link con tutti i punti presi fin lì; un nuovo C
+ricomincia da capo.
 
 ### Smartphone e tablet
 

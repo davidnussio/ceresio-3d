@@ -42,6 +42,8 @@ export class PathTour {
 	speedFactor = 1;
 
 	private points: { e: number; n: number }[] = [];
+	/** Punti arrivati da un link: non sostituiscono il percorso salvato finché non li si modifica. */
+	private linked = false;
 	private curve: CatmullRomCurve3 | null = null;
 	private length = 0;
 	private s = 0; // metri percorsi
@@ -132,6 +134,13 @@ export class PathTour {
 
 	get active() {
 		return this.state !== 'off';
+	}
+
+	/** Percorso dato dall'esterno (i punti scritti nell'indirizzo): il primo è la partenza, l'ultimo l'arrivo. */
+	setRoute(points: { e: number; n: number }[]) {
+		this.points = points.map(({ e, n }) => ({ e, n }));
+		this.linked = true;
+		this.rebuild();
 	}
 
 	get pointCount() {
@@ -277,9 +286,11 @@ export class PathTour {
 			if (e.code === 'Backspace') {
 				e.preventDefault();
 				this.points.pop();
+				this.linked = false;
 				this.rebuild();
 			} else if (e.code === 'Delete') {
 				this.points = [];
+				this.linked = false;
 				this.rebuild();
 				this.onMessage('Percorso cancellato');
 			} else if (e.code === 'KeyT') {
@@ -318,6 +329,7 @@ export class PathTour {
 			return;
 		}
 		this.points.push({ e: east, n: north });
+		this.linked = false;
 		this.rebuild();
 	}
 
@@ -347,6 +359,7 @@ export class PathTour {
 	// ------------------------------------------------------------ curva
 
 	private save() {
+		if (this.linked) return;
 		localStorage.setItem(this.storageKey, JSON.stringify({ points: this.points, style: this.style, speedFactor: this.speedFactor }));
 	}
 

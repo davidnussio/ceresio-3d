@@ -17,7 +17,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { createAtmosphere } from './atmosphere';
 import { createAtmospherePanel } from './atmospherePanel';
-import { CITIES, cityUrl, currentCity, positionUrl, urlPosition } from './cities';
+import { CITIES, cityUrl, currentCity, positionUrl, type UrlPosition, urlPositions } from './cities';
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
@@ -221,8 +221,10 @@ async function main() {
 	};
 	const coords = (e: number, n: number) => `E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`;
 	// Si parte dal punto scritto nell'indirizzo (?e=…&n=…), altrimenti dal secondo luogo della città
-	const start = urlPosition();
-	if (start && frame.contains(start.e, start.n)) {
+	const stops = urlPositions();
+	const start = stops[0];
+	const inside = stops.every((p) => frame.contains(p.e, p.n));
+	if (start && inside) {
 		// senza quota: in volo sopra il punto; con una quota sotto il terreno: in piedi sul terreno
 		const up = start.quota === undefined ? 150 : Math.max(start.quota - frame.heightAt(start.e, start.n), 1.7);
 		controls.teleport(start.e, start.n, up, -start.rotta, MathUtils.clamp(start.incl, -88, 88));
@@ -232,20 +234,31 @@ async function main() {
 		go('Digit2');
 		if (start) flash(`Coordinate fuori dall'area di ${city.name}`);
 	}
-	/** Copia negli appunti il link che riapre la scena qui, con la stessa vista. */
-	const copyPosition = () => {
+	// Più punti: sono un percorso dalla partenza all'arrivo, mostrato dall'alto e pronto a partire
+	if (stops.length > 1 && inside) {
+		tour.setRoute(stops);
+		tour.startDrawing();
+		flash(`Percorso dal link: ${stops.length} punti · Invio per partire`);
+	}
+	// Punti del link in costruzione: C ricomincia da qui, Maiusc+C aggiunge questo punto
+	const linkStops: Required<UrlPosition>[] = [];
+	/** Copia negli appunti il link che riapre la scena qui, con la stessa vista; con `add` aggiunge il punto ai precedenti. */
+	const copyPosition = (add = false) => {
+		if (tour.active) return;
 		const { e, n } = frame.toLV95(camera.position.x, camera.position.z);
 		const agl = camera.position.y - frame.groundY(camera.position.x, camera.position.z);
-		const url = positionUrl({
+		if (!add) linkStops.length = 0;
+		linkStops.push({
 			e,
 			n,
 			quota: frame.heightAt(e, n) + agl,
 			rotta: ((MathUtils.radToDeg(-controls.yaw) % 360) + 360) % 360,
 			incl: MathUtils.radToDeg(controls.pitch),
 		});
+		const done = linkStops.length > 1 ? `Link copiato · percorso di ${linkStops.length} punti` : `Link copiato · ${coords(e, n)}`;
 		const failed = () => flash('Copia non riuscita');
 		// gli appunti ci sono solo su https o localhost
-		if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => flash(`Link copiato · ${coords(e, n)}`), failed);
+		if (navigator.clipboard) navigator.clipboard.writeText(positionUrl(linkStops)).then(() => flash(done), failed);
 		else failed();
 	};
 
@@ -273,7 +286,8 @@ async function main() {
 		{ label: '✈︎ Volo / 🚶 a piedi', action: () => pressKey('KeyG') },
 		...Object.entries(PLACES).map(([code, p]) => ({ label: `📍 ${p.name}`, action: () => !tour.active && go(code) })),
 		{ label: '🗺 Mappa grande', action: () => pressKey('KeyM') },
-		{ label: '🔗 Copia link a questo punto', action: () => pressKey('KeyC') },
+		{ label: '🔗 Copia link a questo punto', action: () => copyPosition() },
+		{ label: '➕ Aggiungi questo punto al link', action: () => copyPosition(true) },
 		{ label: '✏️ Disegna un percorso', action: () => pressKey('KeyP') },
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
 		{ label: '🧍 Carica un modello .glb', action: () => model.pick() },
@@ -319,7 +333,7 @@ async function main() {
 				if (distance !== null) flash(`Modello a ${Math.round(distance)} m`);
 			}
 			if (e.code === 'KeyK') model.nextClip();
-			if (e.code === 'KeyC') copyPosition();
+			if (e.code === 'KeyC') copyPosition(e.shiftKey);
 		}
 	});
 	document.addEventListener('pointerlockchange', () => {
