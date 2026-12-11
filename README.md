@@ -70,7 +70,7 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
 | L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
-| H | mostra / nascondi aiuto |
+| H | nascondi / mostra aiuto, barra di stato e pannello del percorso (anche durante il percorso) |
 
 ### Smartphone e tablet
 
@@ -82,10 +82,10 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, luce e meteo, altra città, aiuto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, luce e meteo, altra città, info sì / no, aiuto |
 | Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
 
-Il disegno del percorso ha i suoi pulsanti (togli, svuota, piedi / drone, parti, esci). Sui dispositivi touch la
+Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci). Sui dispositivi touch la
 scena usa al massimo 1.5 pixel per punto e ombre a 1024 px, per GPU e batteria.
 
 In volo la velocità segue l'altezza dal suolo: vale quella di base a 150 m, scende fino a un ottavo vicino a
@@ -175,8 +175,10 @@ Dati © swisstopo.
 ## Percorso disegnato
 
 `P` porta la camera sopra l'intera area. Ogni clic aggiunge un punto sul terreno (Backspace toglie
-l'ultimo, Canc svuota, WASD sposta la vista, rotella zoom), `T` sceglie tra **a piedi** (1.7 m dal suolo,
-5 km/h) e **drone** (80 m, 60 km/h), `Invio` parte. Durante la corsa: Spazio pausa, rotella velocità,
+l'ultimo, Canc svuota, WASD sposta la vista, rotella zoom). I pulsanti nel pannello in alto, o i tasti
+`1` `2` `3` (`T` passa alla successiva), scelgono la modalità: **a piedi** (1.7 m dal suolo, 5 km/h),
+**drone** (80 m, 60 km/h) o **volo alto** (300 m, 180 km/h). `−` e `+` regolano la velocità già prima di
+partire; cambiando modalità torna quella tipica. `Invio` parte. Durante la corsa: Spazio pausa, `−` `+` o rotella velocità,
 trascinare per guardarsi intorno (lo sguardo poi rientra), WASD o Esc per tornare al controllo libero.
 I punti diventano una curva Catmull-Rom percorsa a velocità costante; la quota segue terreno e tetti.
-L'ultimo percorso resta salvato nel browser.
+L'ultimo percorso resta salvato nel browser, con modalità e velocità.

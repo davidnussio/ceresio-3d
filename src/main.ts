@@ -24,7 +24,7 @@ import { NavigatorControls } from './controls';
 import { decodeHeights, GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
 import { Ortho } from './ortho';
-import { PathTour } from './path';
+import { PathTour, STYLES, type TourStyle } from './path';
 import { buildTerrain } from './terrain';
 import { isTouchDevice, pressKey, TouchControls } from './touch';
 import { createTrees } from './trees';
@@ -170,22 +170,33 @@ async function main() {
 			tourState = '';
 			return;
 		}
-		// pulsanti per il touch: si ricostruiscono solo al cambio di stato, non a ogni frame
-		if (tour.state !== tourState) {
-			tourState = tour.state;
+		// pulsanti: si ricostruiscono solo al cambio di stato o di modalità, non a ogni frame
+		const speedButtons =
+			'<span class="group" role="group" aria-label="Velocità">' +
+			'<button data-key="NumpadSubtract" title="Più lento (−)" aria-label="Più lento">−</button>' +
+			'<button data-key="NumpadAdd" title="Più veloce (+)" aria-label="Più veloce">+</button></span>';
+		if (`${tour.state}/${tour.style}` !== tourState) {
+			tourState = `${tour.state}/${tour.style}`;
+			const styles = (Object.keys(STYLES) as TourStyle[])
+				.map((st, i) => {
+					const [icon, ...words] = STYLES[st].label.split(' ');
+					return `<button data-key="Digit${i + 1}" title="${STYLES[st].label} (${i + 1})" aria-pressed="${st === tour.style}">${icon}<span>${words.join(' ')}</span></button>`;
+				})
+				.join('');
 			tourActions.innerHTML =
 				tour.state === 'drawing'
-					? '<button data-key="Backspace">↶ Togli</button><button data-key="Delete">Svuota</button>' +
-						'<button data-key="KeyT">Piedi / drone</button><button data-key="Enter">▶ Parti</button><button data-key="Escape">✕</button>'
-					: '<button data-key="Space">⏯ Pausa</button><button data-key="KeyP">✕ Esci</button>';
+					? `<span class="group" role="group" aria-label="Modalità">${styles}</span>${speedButtons}` +
+						'<span class="group"><button data-key="Backspace">↶ Togli</button><button data-key="Delete">Svuota</button></span>' +
+						'<span class="group"><button data-key="Enter" class="go">▶ Parti</button><button data-key="Escape" aria-label="Esci">✕</button></span>'
+					: `<button data-key="Space">⏯ Pausa</button>${speedButtons}<button data-key="KeyP">✕ Esci</button>`;
 		}
 		const km = (tour.lengthMeters / 1000).toFixed(2);
 		if (tour.state === 'drawing') {
 			tourInfo.innerHTML =
-				`<b>✏️ Disegna il percorso</b> ${tour.pointCount} punti · ${km} km · ${tour.styleLabel}` +
+				`<b>✏️ Disegna il percorso</b> ${tour.pointCount} punti · ${km} km · ${tour.styleLabel} a ${Math.round(tour.speedKmh)} km/h` +
 				(touchUi()
 					? '<small>tocca per aggiungere un punto · trascina per spostare · pizzica per lo zoom</small>'
-					: '<small>clic aggiungi · Backspace togli · Canc svuota · T piedi/drone · WASD sposta · rotella zoom · Invio parti · Esc/P esci</small>');
+					: '<small>clic aggiungi · Backspace togli · Canc svuota · 1 2 3 modalità · − + velocità · WASD sposta · rotella zoom · Invio parti · H nascondi info · Esc/P esci</small>');
 		} else {
 			const pct = Math.round(tour.progress * 100);
 			tourInfo.innerHTML =
@@ -193,7 +204,7 @@ async function main() {
 				`<div class="bar"><i style="width:${pct}%"></i></div>` +
 				(touchUi()
 					? '<small>pizzica per la velocità · trascina per guardarti intorno · joystick per il controllo libero</small>'
-					: '<small>Spazio pausa · rotella velocità · trascina per guardarti intorno · WASD/Esc controllo libero · P esci</small>');
+					: '<small>Spazio pausa · − + o rotella velocità · trascina per guardarti intorno · WASD/Esc controllo libero · H nascondi info · P esci</small>');
 		}
 	}, city.id === 'lugano' ? 'lugano3d.percorso' : `lugano3d.percorso.${city.id}`);
 	scene.add(tour.group);
@@ -233,7 +244,14 @@ async function main() {
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
 		{ label: '🌤 Luce e meteo', action: () => skyPanel.toggle() },
 		...CITIES.filter((c) => c !== city).map((c) => ({ label: `🏙 Vai a ${c.name}`, action: () => location.assign(cityUrl(c)) })),
-		{ label: '❔ Aiuto', action: () => pressKey('KeyH') },
+		{ label: '👁 Info sì / no', action: () => pressKey('KeyH') },
+		{
+			label: '❔ Aiuto',
+			action: () => {
+				document.body.classList.remove('no-info');
+				$('help').classList.toggle('hidden');
+			},
+		},
 	]);
 	touch.whenEnabled(() => {
 		$('help').classList.add('hidden');
@@ -241,6 +259,12 @@ async function main() {
 	});
 
 	window.addEventListener('keydown', (e) => {
+		// H vale sempre, anche nel percorso: nasconde o mostra aiuto, barra di stato e pannello del percorso
+		if (e.code === 'KeyH' && (e.target as HTMLElement)?.tagName !== 'INPUT') {
+			const hide = document.body.classList.toggle('no-info');
+			flash(hide ? 'Info nascoste · H per mostrarle' : 'Info visibili');
+			return;
+		}
 		if (tour.active) return; // durante il percorso valgono solo i suoi tasti
 		if (PLACES[e.code]) go(e.code);
 		if (e.code === 'KeyB') {
@@ -251,7 +275,6 @@ async function main() {
 			collider.enabled = !collider.enabled;
 			flash(collider.enabled ? 'Collisione edifici attiva' : 'Attraversa edifici');
 		}
-		if (e.code === 'KeyH') $('help').classList.toggle('hidden');
 		if (e.code === 'KeyG') flash(controls.mode === 'volo' ? 'Modalità volo' : 'Modalità cammina');
 	});
 	document.addEventListener('pointerlockchange', () => {

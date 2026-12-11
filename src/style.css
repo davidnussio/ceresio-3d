@@ -17,6 +17,8 @@ body.locked canvas { cursor: none; }
 }
 #help { top: 16px; left: 16px; padding: 12px 16px; max-width: 360px; }
 #help.hidden { display: none; }
+/* H: via aiuto, barra di stato e pannello del percorso, resta solo la scena */
+body.no-info #help, body.no-info #status, body.no-info #tour { display: none; }
 #help h1 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
 #help dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
 #help dt { font-weight: 600; color: #ffd98a; white-space: nowrap; }
@@ -78,7 +80,7 @@ body.locked #crosshair { display: block; }
 	position: fixed; left: 50%; top: 16px; transform: translateX(-50%);
 	padding: 10px 16px; border-radius: 10px; background: rgb(18 24 32 / 0.7);
 	backdrop-filter: blur(8px); font-size: 14px; line-height: 1.5; text-align: center;
-	min-width: 380px; pointer-events: none; display: none;
+	min-width: 380px; max-width: calc(100% - 32px); box-sizing: border-box; pointer-events: none; display: none;
 	font-variant-numeric: tabular-nums;
 }
 #tour.show { display: block; }
@@ -158,12 +160,24 @@ body.touch #tour {
 	min-width: 0; left: 8px; right: 8px; transform: none;
 	top: calc(64px + env(safe-area-inset-top)); font-size: 13px;
 }
-#tour-actions { display: none; }
-body.touch #tour-actions {
-	display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; pointer-events: auto;
+#tour-actions {
+	display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 10px; margin-top: 8px; pointer-events: auto;
 }
+#tour-actions .group { display: flex; gap: 2px; max-width: 100%; }
 #tour-actions button {
-	font: inherit; font-size: 14px; color: #f4f6f8; border: 0; border-radius: 9px;
-	padding: 8px 12px; background: rgb(255 255 255 / 0.14); -webkit-tap-highlight-color: transparent;
+	font: inherit; font-size: 14px; color: #f4f6f8; border: 0; border-radius: 9px; cursor: pointer;
+	min-width: 40px; min-height: 36px; padding: 6px 12px; white-space: nowrap;
+	background: rgb(255 255 255 / 0.14); -webkit-tap-highlight-color: transparent;
 }
+#tour-actions .group button { border-radius: 3px; }
+#tour-actions .group button:first-child { border-radius: 9px 3px 3px 9px; }
+#tour-actions .group button:last-child { border-radius: 3px 9px 9px 3px; }
+#tour-actions .group button:only-child { border-radius: 9px; }
+#tour-actions button:hover { background: rgb(255 255 255 / 0.24); }
 #tour-actions button:active { background: rgb(255 176 32 / 0.6); }
+#tour-actions button[aria-pressed='true'] { background: rgb(255 176 32 / 0.85); color: #1b2530; font-weight: 600; }
+#tour-actions button.go { background: rgb(80 180 110 / 0.7); }
+/* modalità: il nome solo su quella scelta, le altre solo icona (nome nel tooltip) */
+#tour-actions button[aria-pressed] span { margin-left: 6px; }
+#tour-actions button[aria-pressed='false'] span { display: none; }
+body.touch #tour-actions button { min-width: 44px; min-height: 44px; }

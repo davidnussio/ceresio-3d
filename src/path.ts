@@ -18,20 +18,23 @@ import type { BuildingCollider } from './collision';
 import { type NavigatorControls, wheelSteps } from './controls';
 import type { GeoFrame } from './geo';
 
-export type TourStyle = 'piedi' | 'drone';
+export type TourStyle = 'piedi' | 'drone' | 'aereo';
 type State = 'off' | 'drawing' | 'running' | 'paused';
 
-const EYE = 1.7;
-const DRONE_HEIGHT = 80;
-const STYLES: Record<TourStyle, { speed: number; lookAhead: number; label: string }> = {
-	piedi: { speed: 5 / 3.6, lookAhead: 10, label: '🚶 a piedi' },
-	drone: { speed: 60 / 3.6, lookAhead: 70, label: '🛸 drone' },
+/** Modalità di percorrenza: velocità di base (m/s), quota sopra suolo o tetti (m), distanza dello sguardo (m). */
+export const STYLES: Record<TourStyle, { speed: number; height: number; lookAhead: number; label: string }> = {
+	piedi: { speed: 5 / 3.6, height: 1.7, lookAhead: 10, label: '🚶 a piedi' },
+	drone: { speed: 60 / 3.6, height: 80, lookAhead: 70, label: '🛸 drone' },
+	aereo: { speed: 180 / 3.6, height: 300, lookAhead: 260, label: '✈︎ volo alto' },
 };
+const STYLE_KEYS: Record<string, TourStyle> = { Digit1: 'piedi', Digit2: 'drone', Digit3: 'aereo' };
+const SPEED_STEP = 1.25;
 
 /**
  * Percorso disegnato a clic dall'alto e percorso dalla camera.
  *   P = entra/esci dalla modalità disegno · clic = aggiungi punto · Backspace = togli l'ultimo
- *   T = a piedi / drone · Invio = parti · Spazio = pausa · rotella = velocità · WASD = interrompi
+ *   1 / 2 / 3 (o T) = a piedi / drone / volo alto · − / + = velocità · Invio = parti
+ *   Spazio = pausa · rotella = velocità · WASD = interrompi
  */
 export class PathTour {
 	state: State = 'off';
@@ -100,6 +103,7 @@ export class PathTour {
 			const stored = JSON.parse(localStorage.getItem(this.storageKey) ?? 'null');
 			if (Array.isArray(stored?.points)) this.points = stored.points;
 			if (stored?.style in STYLES) this.style = stored.style;
+			if (Number.isFinite(stored?.speedFactor)) this.speedFactor = MathUtils.clamp(stored.speedFactor, 0.25, 40);
 		} catch {
 			/* percorso salvato illeggibile: si riparte da vuoto */
 		}
@@ -176,10 +180,21 @@ export class PathTour {
 		cam.z -= dy * perPixel;
 	}
 
-	/** Durante la corsa: moltiplica la velocità. */
+	/** In disegno o durante la corsa: moltiplica la velocità. */
 	scaleSpeed(factor: number) {
-		if (this.state !== 'running' && this.state !== 'paused') return;
+		if (this.state === 'off') return;
 		this.speedFactor = MathUtils.clamp(this.speedFactor * factor, 0.25, 40);
+		this.save();
+		this.onChange();
+	}
+
+	/** Cambia modalità (solo in disegno); la velocità torna quella tipica della modalità. */
+	setStyle(style: TourStyle) {
+		if (this.state !== 'drawing') return;
+		this.style = style;
+		this.speedFactor = 1;
+		this.save();
+		this.onMessage(`${STYLES[style].label} · ${Math.round(this.speedKmh)} km/h`);
 		this.onChange();
 	}
 
@@ -228,7 +243,6 @@ export class PathTour {
 		this.group.visible = false;
 		this.s = 0;
 		this.lookYaw = this.lookPitch = 0;
-		this.speedFactor = 1;
 		document.body.classList.remove('drawing');
 		this.controls.mode = this.style === 'piedi' ? 'cammina' : 'volo';
 		// posizione e sguardo iniziali senza transizione
@@ -249,6 +263,16 @@ export class PathTour {
 			else this.exit(this.state === 'drawing');
 			return;
 		}
+		if (this.state !== 'off') {
+			// per carattere, non per posizione: sulla tastiera svizzera il + è Maiusc+1
+			const faster = e.key === '+' || e.key === '=' || e.code === 'NumpadAdd';
+			const slower = e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract';
+			if (faster || slower) {
+				e.preventDefault();
+				this.scaleSpeed(faster ? SPEED_STEP : 1 / SPEED_STEP);
+				return;
+			}
+		}
 		if (this.state === 'drawing') {
 			if (e.code === 'Backspace') {
 				e.preventDefault();
@@ -259,11 +283,10 @@ export class PathTour {
 				this.rebuild();
 				this.onMessage('Percorso cancellato');
 			} else if (e.code === 'KeyT') {
-				this.style = this.style === 'piedi' ? 'drone' : 'piedi';
-				this.save();
-				this.onMessage(STYLES[this.style].label);
-				this.onChange();
-			} else if (e.code === 'Enter') this.start();
+				const order = Object.keys(STYLES) as TourStyle[];
+				this.setStyle(order[(order.indexOf(this.style) + 1) % order.length]);
+			} else if (STYLE_KEYS[e.code]) this.setStyle(STYLE_KEYS[e.code]);
+			else if (e.code === 'Enter') this.start();
 			else if (e.code === 'Escape') this.exit(true);
 		} else if (this.state === 'running' || this.state === 'paused') {
 			if (e.code === 'Space') {
@@ -324,7 +347,7 @@ export class PathTour {
 	// ------------------------------------------------------------ curva
 
 	private save() {
-		localStorage.setItem(this.storageKey, JSON.stringify({ points: this.points, style: this.style }));
+		localStorage.setItem(this.storageKey, JSON.stringify({ points: this.points, style: this.style, speedFactor: this.speedFactor }));
 	}
 
 	private rebuild() {
@@ -374,7 +397,7 @@ export class PathTour {
 		const from = this.tmp2.set(x, ground + 250, z);
 		const roof = this.collider.surfaceBelow(from, 260);
 		const base = roof !== null && roof > ground ? roof : ground;
-		return base + (this.style === 'piedi' ? EYE : DRONE_HEIGHT);
+		return base + STYLES[this.style].height;
 	}
 
 	// ------------------------------------------------------------ animazione
