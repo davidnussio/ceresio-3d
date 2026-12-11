@@ -33,6 +33,11 @@ import './style.css';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const EXPOSURE = 0.85;
+// Piano vicino della camera: 30 cm fino a NEAR_FREE_HEIGHT dal suolo (lì si passa accanto a muri e
+// alberi), poi l'1% della quota in più. La precisione della profondità cresce con il piano vicino.
+const NEAR_MIN = 0.3;
+const NEAR_MAX = 100;
+const NEAR_FREE_HEIGHT = 150;
 const loading = $('loading');
 const loadingText = $('loading-text');
 const status = $('status');
@@ -72,7 +77,8 @@ async function main() {
 	// L'antialiasing lo fa il buffer HDR del compositore (MSAA), non il canvas.
 	// Profondità standard, non logaritmica: quella logaritmica scrive la profondità nel fragment shader
 	// e impedisce alla GPU di scartare in anticipo i pixel nascosti, che qui costano (ombre, ortofoto).
-	// Con il piano vicino a 30 cm l'errore a 8 km resta sotto il pixel.
+	// In cambio il piano vicino sale con la quota (vedi NEAR_*): a 30 cm fissi, da 7 km il buffer
+	// distingue solo scarti di una decina di metri e il lago coprirebbe la città bassa.
 	// Smartphone e tablet: meno pixel e ombre più leggere, per GPU e batteria.
 	const handheld = isTouchDevice();
 	const renderer = new WebGLRenderer({ antialias: false });
@@ -83,7 +89,7 @@ async function main() {
 	$('app').appendChild(renderer.domElement);
 
 	const scene = new Scene();
-	const camera = new PerspectiveCamera(65, innerWidth / innerHeight, 0.3, 60000);
+	const camera = new PerspectiveCamera(65, innerWidth / innerHeight, NEAR_MIN, 60000);
 
 	// Cielo, sole con ombre, luce ambiente e foschia
 	const atmosphere = createAtmosphere(scene, camera, renderer, {
@@ -268,6 +274,14 @@ async function main() {
 		controls.analog.up = touch.vertical;
 		if (tour.active) tour.update(dt);
 		else controls.update(dt);
+		const height = camera.position.y - frame.groundY(camera.position.x, camera.position.z);
+		const near = MathUtils.clamp(NEAR_MIN + (height - NEAR_FREE_HEIGHT) * 0.01, NEAR_MIN, NEAR_MAX);
+		// solo a scatti del 5%: le ombre a cascata vanno ricalcolate a ogni cambio di proiezione
+		if (Math.abs(near - camera.near) > camera.near * 0.05 || (near === NEAR_MIN && camera.near !== NEAR_MIN)) {
+			camera.near = near;
+			camera.updateProjectionMatrix();
+			atmosphere.resize();
+		}
 		lake?.update(dt);
 		terrain.update(camera, innerHeight);
 		atmosphere.update(dt);
@@ -276,7 +290,7 @@ async function main() {
 		trees.update();
 		const here = frame.toLV95(camera.position.x, camera.position.z);
 		camera.getWorldDirection(view);
-		ortho.update(dt, here.e, here.n, view.x, -view.z, camera.position.y - frame.groundY(camera.position.x, camera.position.z));
+		ortho.update(dt, here.e, here.n, view.x, -view.z, height);
 		composer.render(dt);
 		minimap.update();
 
