@@ -25,8 +25,10 @@ import type { GeoFrame } from './geo';
  *
  * Ogni finestra è una texture con indirizzamento toroidale: il tile (col, riga) sta sempre
  * nella casella (col mod 8, riga mod 8), quindi muovendosi si ricaricano solo i tile nuovi
- * e la ripetizione della texture dà un filtraggio corretto anche sui bordi. Una seconda
- * texture 8×8 dice quali caselle contengono già il tile giusto.
+ * e la ripetizione della texture dà un filtraggio corretto anche sui bordi. Una texture 8×8
+ * comune dice quali caselle contengono già il tile giusto: un canale per finestra. Una sola
+ * texture, perché i telefoni concedono pochi campionatori per shader (13 sul Pixel 10 Pro) e
+ * terreno ed edifici ne usano già altri otto tra ombre, ambiente e ortofoto.
  */
 const WMTS = 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/2056';
 const ORIGIN_E = 2420000; // angolo nord-ovest della griglia WMTS in LV95
@@ -97,7 +99,6 @@ interface Layer {
 	maxAgl: number;
 	z: number;
 	color: DataTexture;
-	valid: DataTexture;
 	slots: Slot[];
 	c0: number; // primo tile della finestra
 	r0: number;
@@ -112,7 +113,8 @@ export const ORTHO_GLSL = /* glsl */ `
 uniform sampler2D uOverview;
 uniform sampler2D uNoise;
 uniform vec2 uAreaSize;
-${LEVELS.map((_, i) => `uniform sampler2D uClip${i};\nuniform sampler2D uValid${i};`).join('\n')}
+uniform sampler2D uValid;
+${LEVELS.map((_, i) => `uniform sampler2D uClip${i};`).join('\n')}
 uniform vec4 uClipUv[${LEVELS.length}];
 uniform vec4 uClipWin[${LEVELS.length}];
 
@@ -123,7 +125,7 @@ vec3 orthoDetail( vec3 base, vec2 lv, float bias ) {
 		vec4 w = uClipWin[${i}];
 		vec2 d = abs( lv - w.xy ) / w.z;
 		vec2 uv = lv * uClipUv[${i}].xy + uClipUv[${i}].zw;
-		float m = w.w * ( 1.0 - smoothstep( 0.72, 0.94, max( d.x, d.y ) ) ) * smoothstep( 0.5, 1.0, texture2D( uValid${i}, uv ).r );
+		float m = w.w * ( 1.0 - smoothstep( 0.72, 0.94, max( d.x, d.y ) ) ) * smoothstep( 0.5, 1.0, texture2D( uValid, uv ).${'rgba'[i]} );
 		c = mix( c, texture2D( uClip${i}, uv, bias ).rgb, m );
 	}`,
 	).join('\n\t')}
@@ -140,6 +142,8 @@ export class Ortho {
 	private renderer: WebGLRenderer;
 	private frame: GeoFrame;
 	private layers: Layer[];
+	/** Caselle già riempite: 8×8, un canale per finestra (vedi sopra). */
+	private valid: DataTexture;
 	private inflight = 0;
 	private overview: HTMLCanvasElement;
 	private overviewTex: CanvasTexture;
@@ -182,19 +186,20 @@ export class Ortho {
 				(color.image as { data: Uint8Array | null }).data = null;
 			};
 
-			const valid = new DataTexture(new Uint8Array(GRID * GRID), GRID, GRID, RedFormat, UnsignedByteType);
-			valid.wrapS = valid.wrapT = RepeatWrapping;
-			valid.minFilter = valid.magFilter = LinearFilter;
-			valid.needsUpdate = true;
-
 			const slots: Slot[] = Array.from({ length: GRID * GRID }, () => ({ col: NaN, row: NaN, state: 'empty', alpha: 0 }));
-			return { span: TILE_PX * res, maxAgl, z, color, valid, slots, c0: NaN, r0: NaN, on: 0, win: new Vector4() };
+			return { span: TILE_PX * res, maxAgl, z, color, slots, c0: NaN, r0: NaN, on: 0, win: new Vector4() };
 		});
+
+		this.valid = new DataTexture(new Uint8Array(GRID * GRID * 4), GRID, GRID, RGBAFormat, UnsignedByteType);
+		this.valid.wrapS = this.valid.wrapT = RepeatWrapping;
+		this.valid.minFilter = this.valid.magFilter = LinearFilter;
+		this.valid.needsUpdate = true;
 
 		const frac = (v: number) => v - Math.floor(v);
 		this.uniforms = {
 			uOverview: { value: this.overviewTex },
 			uNoise: { value: makeNoise() },
+			uValid: { value: this.valid },
 			uAreaSize: { value: new Vector2(area.e1 - area.e0, area.n1 - area.n0) },
 			uClipUv: {
 				value: this.layers.map((l) => {
@@ -206,7 +211,6 @@ export class Ortho {
 		};
 		this.layers.forEach((l, i) => {
 			this.uniforms[`uClip${i}`] = { value: l.color };
-			this.uniforms[`uValid${i}`] = { value: l.valid };
 		});
 	}
 
@@ -260,8 +264,8 @@ export class Ortho {
 							slot.abort?.abort();
 							slot.bitmap?.close();
 							slot = l.slots[index] = { col, row, state: 'empty', alpha: 0 };
-							l.valid.image.data![index] = 0;
-							l.valid.needsUpdate = true;
+							this.valid.image.data![index * 4 + li] = 0;
+							this.valid.needsUpdate = true;
 						}
 						if (slot.state === 'empty') {
 							const ce = ORIGIN_E + (col + 0.5) * l.span;
@@ -282,8 +286,8 @@ export class Ortho {
 						}
 						if (slot.state === 'shown' && slot.alpha < 1) {
 							slot.alpha = Math.min(1, slot.alpha + dt / FADE_IN);
-							l.valid.image.data![index] = Math.round(slot.alpha * 255);
-							l.valid.needsUpdate = true;
+							this.valid.image.data![index * 4 + li] = Math.round(slot.alpha * 255);
+							this.valid.needsUpdate = true;
 						}
 					}
 			}
