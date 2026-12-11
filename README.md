@@ -70,6 +70,8 @@ pnpm build && pnpm exec vite preview --base /ceresio-3d/
 | P | disegna un percorso dall'alto e fallo percorrere alla camera |
 | M | mappa grande: clic per spostarti in quel punto |
 | L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
+| O | carica un modello `.glb` (si può anche trascinare il file sulla pagina) |
+| J · K | modello: portalo nel punto guardato / passa all'animazione successiva |
 | H | nascondi / mostra aiuto, barra di stato e pannello del percorso (anche durante il percorso) |
 
 ### Smartphone e tablet
@@ -82,7 +84,7 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, luce e meteo, altra città, info sì / no, aiuto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, percorso, edifici, modello .glb, luce e meteo, altra città, info sì / no, aiuto |
 | Tocco sulla minimappa | la allarga; un secondo tocco porta in quel punto |
 
 Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci). Sui dispositivi touch la
@@ -182,3 +184,16 @@ partire; cambiando modalità torna quella tipica. `Invio` parte. Durante la cors
 trascinare per guardarsi intorno (lo sguardo poi rientra), WASD o Esc per tornare al controllo libero.
 I punti diventano una curva Catmull-Rom percorsa a velocità costante; la quota segue terreno e tetti.
 L'ultimo percorso resta salvato nel browser, con modalità e velocità.
+
+## Modello caricato dal browser
+
+Un file `.glb` (per esempio un personaggio) si trascina sulla pagina o si sceglie con `O`; sul touch dalla voce
+«Carica un modello .glb» del menu ☰. Il file viene letto in memoria dal browser: non entra nei dati del progetto
+e al ricaricamento della pagina va scelto di nuovo. Un secondo file sostituisce il primo.
+
+Il modello resta com'è, in metri e senza scala: viene appoggiato al suolo (o al tetto) nel punto guardato, non
+oltre qualche passo quando si è a piedi e più lontano dall'alto, e girato verso la camera. `J` lo riporta nel
+punto guardato. Riceve luce, ombre e foschia come terreno ed edifici e proietta la sua ombra. Se il file contiene
+animazioni parte la prima; `K` passa alla successiva. Sono letti anche i file compressi con Draco o meshopt;
+non le texture KTX2 e non i `.gltf` con file esterni. Il codice è in `src/model.ts`; il decoder meshopt
+arriva solo al primo modello, non all'avvio.

@@ -23,6 +23,7 @@ import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
 import { decodeHeights, GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
+import { UserModel } from './model';
 import { Ortho } from './ortho';
 import { PathTour, STYLES, type TourStyle } from './path';
 import { buildTerrain } from './terrain';
@@ -209,6 +210,10 @@ async function main() {
 	}, city.id === 'lugano' ? 'lugano3d.percorso' : `lugano3d.percorso.${city.id}`);
 	scene.add(tour.group);
 
+	// Modello dell'utente: un file .glb trascinato sulla pagina o scelto con O
+	const model = new UserModel(camera, frame, collider, lit, flash);
+	scene.add(model.group);
+
 	const go = (code: string) => {
 		const p = PLACES[code];
 		controls.teleport(p.e, p.n, p.up, p.yaw, p.pitch);
@@ -242,6 +247,7 @@ async function main() {
 		{ label: '🗺 Mappa grande', action: () => pressKey('KeyM') },
 		{ label: '✏️ Disegna un percorso', action: () => pressKey('KeyP') },
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
+		{ label: '🧍 Carica un modello .glb', action: () => model.pick() },
 		{ label: '🌤 Luce e meteo', action: () => skyPanel.toggle() },
 		...CITIES.filter((c) => c !== city).map((c) => ({ label: `🏙 Vai a ${c.name}`, action: () => location.assign(cityUrl(c)) })),
 		{ label: '👁 Info sì / no', action: () => pressKey('KeyH') },
@@ -276,6 +282,15 @@ async function main() {
 			flash(collider.enabled ? 'Collisione edifici attiva' : 'Attraversa edifici');
 		}
 		if (e.code === 'KeyG') flash(controls.mode === 'volo' ? 'Modalità volo' : 'Modalità cammina');
+		// modello dell'utente: O lo sceglie, J lo porta nel punto guardato, K cambia animazione
+		if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+			if (e.code === 'KeyO') model.pick();
+			if (e.code === 'KeyJ') {
+				const distance = model.place();
+				if (distance !== null) flash(`Modello a ${Math.round(distance)} m`);
+			}
+			if (e.code === 'KeyK') model.nextClip();
+		}
 	});
 	document.addEventListener('pointerlockchange', () => {
 		document.body.classList.toggle('locked', controls.locked);
@@ -291,7 +306,7 @@ async function main() {
 		trees.resize();
 	});
 
-	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer } });
+	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer, model } });
 	loading.classList.add('done');
 	performance.mark('scena');
 
@@ -314,6 +329,7 @@ async function main() {
 			camera.updateProjectionMatrix();
 			atmosphere.resize();
 		}
+		model.update(dt);
 		lake?.update(dt);
 		terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt);
 		atmosphere.update(dt);
