@@ -18,8 +18,11 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ## Dati
 
-- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per città
-- **Ortofoto**: SWISSIMAGE via WMS, 1024 px per km², più i tile WMTS a 50, 25 e 10 cm/px caricati in streaming attorno alla camera
+- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per città; le quote stanno in
+  `terrain.dem`, a 16 bit (passi di circa 2 cm) e compresse: 2–3 MB invece dei 13 del Float32
+- **Ortofoto**: SWISSIMAGE via WMS: un'immagine di tutta l'area a 2 m/px (`overview.jpg`, preceduta da una
+  versione leggera a 8 m/px) e 1024 px per ogni km², caricati solo attorno alla camera; più i tile WMTS a
+  50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
 - **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming, con tetti presi dalla foto aerea e facciate con finestre
 - **Alberi**: posizione e altezza dal tileset swisstopo della vegetazione, chiome colorate con l'ortofoto
@@ -32,7 +35,7 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~35 MB per città in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (~30 MB per città in public/data)
 pnpm dev
 ```
 
@@ -108,6 +111,16 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   diversi. Il terreno visibile passa da 7 a 1.3–2.5 milioni di triangoli secondo la vista. Le normali
   vengono sempre dalla griglia piena, così il rilievo resta nella luce anche sui livelli grossolani.
   La collisione usa la griglia piena.
+- Memoria e avvio: all'avvio esiste solo la griglia a 40 m di ogni km². Le altre si costruiscono quando
+  servono (pochi millisecondi per frame, tutte subito dopo un salto della camera) e si liberano dopo 8
+  secondi senza essere mostrate; i buffer hanno normali e uv a 16 bit e non tengono una copia fuori dalla
+  GPU. L'ortofoto di un km² si carica solo entro la distanza a cui un suo pixel ne copre più di uno a
+  schermo (circa 2–3 km su un monitor, meno su un telefono): oltre basta la vista d'insieme. `index.html`
+  chiede `meta.json` e `terrain.dem` prima ancora che arrivi il codice della pagina. Degli edifici resta
+  sulla GPU solo il livello mostrato: quello completo la lascia dopo 10 secondi nascosto (i dati
+  restano in memoria per le collisioni e three.js li rimanda quando serve), quelli ridotti non tengono
+  copie fuori dalla GPU. A Lugano dal punto di partenza le geometrie sulla GPU passano così da circa
+  350 a 70 MB e le ortofoto dei km² da 300 a 130 MB.
 - Livelli di dettaglio degli edifici (`src/buildingLod.ts`): il tileset swisstopo contiene solo foglie a
   dettaglio pieno, quindi le versioni ridotte si generano nel browser con meshoptimizer. Per ogni tile tetti e
   muri sono uniti in un solo mesh (metà delle draw call); oltre 700 m si usa una versione con errore massimo

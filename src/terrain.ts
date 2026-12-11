@@ -7,7 +7,7 @@ import {
 	MeshStandardMaterial,
 	type PerspectiveCamera,
 	SRGBColorSpace,
-	TextureLoader,
+	Texture,
 	Vector2,
 	Vector3,
 	type WebGLRenderer,
@@ -21,6 +21,11 @@ import { ORTHO_GLSL, type Ortho } from './ortho';
  * dei dati, divisori di 1000). Per ogni km² e livello si calcola lo scarto di quota
  * rispetto alla griglia piena (quantile ERROR_QUANTILE); a ogni frame si sceglie il livello più
  * grossolano il cui errore, proiettato sullo schermo, resta sotto MAX_PIXEL_ERROR.
+ *
+ * All'avvio esiste solo il livello più grossolano di ogni km². Gli altri si costruiscono quando
+ * servono, con un tempo massimo per frame, e si liberano dopo KEEP_SECONDS senza essere mostrati:
+ * in memoria restano solo i livelli fini attorno alla camera. Lo stesso vale per l'ortofoto del
+ * km² (1 m/px): da lontano basta la vista d'insieme di `Ortho`.
  */
 const LEVEL_STEPS = [4, 8, 20, 40];
 const MAX_PIXEL_ERROR = 2;
@@ -32,12 +37,31 @@ const BASIS_SPACING = 50; // m, griglia di interpolazione della base locale
 // Il fondale del lago (piatto, 25 cm sotto l'acqua) viene abbassato: così vicino alla superficie
 // dell'acqua, da lontano il buffer di profondità non riuscirebbe a distinguerli.
 const LAKE_BED_DROP = 40;
+const KEEP_SECONDS = 8; // un livello o un'ortofoto non più usati restano in memoria così a lungo
+const BUILD_BUDGET_MS = 4; // tempo per costruire livelli in un frame (almeno uno si costruisce sempre)
+const JUMP = 400; // m: dopo un salto della camera si costruisce subito tutto quello che serve
+const MAP_MARGIN = 1.3; // l'ortofoto del km² si libera a questa frazione oltre la distanza a cui si carica
 
 interface Chunk {
-	meshes: Mesh[]; // uno per livello
+	e: number; // angolo sud-ovest in LV95
+	n: number;
+	mat: MeshStandardMaterial;
+	meshes: (Mesh | null)[]; // uno per livello, costruiti a richiesta
+	idle: number[]; // secondi da quando il livello non è mostrato né voluto
 	errors: number[]; // errore di quota (m) per livello, vedi ERROR_QUANTILE
-	level: number;
+	skirt: number;
+	want: number; // livello scelto dall'errore in pixel
+	level: number; // livello mostrato: il più vicino a `want` tra quelli già costruiti
 	box: { min: Vector3; max: Vector3 };
+	map: Texture | null; // ortofoto del km², a richiesta
+	mapState: 'none' | 'loading' | 'ready';
+	mapIdle: number;
+	d: number; // distanza dalla camera all'ultimo aggiornamento
+}
+
+/** Dopo l'invio alla GPU la copia in memoria non serve più: il terreno non si legge mai dalla mesh. */
+function freeAfterUpload(this: BufferAttribute) {
+	(this as { array: unknown }).array = null;
 }
 
 /** Indici condivisi da tutti i km² di un livello: griglia + bordi verticali (skirt). */
@@ -81,7 +105,6 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 	const { area, step, cols, rows } = frame.meta;
 	const group = new Group();
 	group.name = 'terrain';
-	const loader = new TextureLoader();
 	const anisotropy = renderer.capabilities.getMaxAnisotropy();
 	const h = frame.heights;
 	const indices = LEVEL_STEPS.map((s) => makeIndex(1000 / s));
@@ -128,16 +151,127 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 
 	const H = (c: number, r: number) => h[Math.min(Math.max(r, 0), rows - 1) * cols + Math.min(Math.max(c, 0), cols - 1)];
 
+	/** Geometria di un livello di un km²: griglia più bordi abbassati (skirt). */
+	const buildLevel = (ch: Chunk, li: number) => {
+		const s = LEVEL_STEPS[li];
+		const c0 = (ch.e - area.e0) / step;
+		const r0 = (ch.n - area.n0) / step;
+		const k = 1000 / s;
+		const m = s / step;
+		const side = k + 1;
+		const count = side * side + 4 * side;
+		const pos = new Float32Array(count * 3);
+		// normali e uv a 16 bit: 22 byte per vertice invece di 32
+		const nor = new Int16Array(count * 3);
+		const uv = new Uint16Array(count * 2);
+		for (let j = 0; j < side; j++)
+			for (let i = 0; i < side; i++) {
+				const c = c0 + i * m;
+				const r = r0 + j * m;
+				const v = j * side + i;
+				const height = H(c, r);
+				local(ch.e + i * s, ch.n + j * s, height < lakeLevel - 0.15 ? height - LAKE_BED_DROP : height, pos, v * 3);
+				// normale dalla griglia piena: i livelli grossolani conservano il rilievo nella luce
+				const dE = (H(c + 1, r) - H(c - 1, r)) / (2 * step);
+				const dN = (H(c, r + 1) - H(c, r - 1)) / (2 * step);
+				const len = Math.hypot(dE, 1, dN) / 32767;
+				nor[v * 3] = Math.round(-dE / len);
+				nor[v * 3 + 1] = Math.round(1 / len);
+				nor[v * 3 + 2] = Math.round(dN / len);
+				uv[v * 2] = Math.round((i / k) * 65535);
+				uv[v * 2 + 1] = Math.round((j / k) * 65535);
+			}
+		// vertici dei bordi abbassati per le skirt
+		const edgeIdx = [
+			(t: number) => t,
+			(t: number) => k * side + t,
+			(t: number) => t * side,
+			(t: number) => t * side + k,
+		];
+		edgeIdx.forEach((edge, ei) => {
+			for (let t = 0; t < side; t++) {
+				const src = edge(t);
+				const dst = side * side + ei * side + t;
+				pos[dst * 3] = pos[src * 3];
+				pos[dst * 3 + 1] = pos[src * 3 + 1] - ch.skirt;
+				pos[dst * 3 + 2] = pos[src * 3 + 2];
+				nor.copyWithin(dst * 3, src * 3, src * 3 + 3);
+				uv.copyWithin(dst * 2, src * 2, src * 2 + 2);
+			}
+		});
+
+		const geom = new BufferGeometry();
+		geom.setAttribute('position', new BufferAttribute(pos, 3).onUpload(freeAfterUpload));
+		geom.setAttribute('normal', new BufferAttribute(nor, 3, true).onUpload(freeAfterUpload));
+		geom.setAttribute('uv', new BufferAttribute(uv, 2, true).onUpload(freeAfterUpload));
+		geom.setIndex(indices[li]);
+		geom.computeBoundingSphere();
+		const mesh = new Mesh(geom, ch.mat);
+		mesh.name = `terrain_${ch.e / 1000}_${ch.n / 1000}_lod${li}`;
+		mesh.castShadow = true;
+		mesh.receiveShadow = true;
+		mesh.visible = false;
+		group.add(mesh);
+		ch.meshes[li] = mesh;
+		ch.idle[li] = 0;
+	};
+
+	const dropLevel = (ch: Chunk, li: number) => {
+		const mesh = ch.meshes[li]!;
+		group.remove(mesh);
+		// l'indice è condiviso da tutti i km² del livello: dispose() lo lascia alla GPU finché serve ad altri
+		mesh.geometry.dispose();
+		ch.meshes[li] = null;
+	};
+
+	/** Ortofoto del km² a 1 m/px, decodificata fuori dal thread principale. */
+	const loadMap = async (ch: Chunk) => {
+		ch.mapState = 'loading';
+		try {
+			const res = await fetch(`${frame.dataDir}ortho/${ch.e / 1000}_${ch.n / 1000}.jpg`);
+			if (!res.ok) throw new Error(String(res.status));
+			const bitmap = await createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
+			if (ch.mapState !== 'loading') {
+				bitmap.close(); // nel frattempo la camera si è allontanata
+				return;
+			}
+			const tex = new Texture(bitmap);
+			tex.flipY = false; // già capovolta alla decodifica
+			tex.colorSpace = SRGBColorSpace;
+			tex.anisotropy = anisotropy;
+			tex.needsUpdate = true;
+			tex.onUpdate = () => bitmap.close(); // dopo l'invio alla GPU
+			ch.map = ch.mat.map = tex;
+			ch.mat.needsUpdate = true;
+			ch.mapState = 'ready';
+			ch.mapIdle = 0;
+		} catch {
+			ch.mapState = 'none'; // si riprova quando il km² torna vicino
+			ch.mapIdle = -30; // ma non subito
+		}
+	};
+
+	const dropMap = (ch: Chunk) => {
+		ch.map?.dispose();
+		ch.map = ch.mat.map = null;
+		ch.mat.needsUpdate = true;
+		ch.mapState = 'none';
+		ch.mapIdle = 0;
+	};
+
 	const chunks: Chunk[] = [];
+	const coarsest = LEVEL_STEPS.length - 1;
+	const corner = new Float32Array(3);
 	for (let n = area.n0; n < area.n1; n += 1000)
 		for (let e = area.e0; e < area.e1; e += 1000) {
 			const c0 = (e - area.e0) / step;
 			const r0 = (n - area.n0) / step;
 			const maxErrors: number[] = [];
 
-			const mat = new MeshStandardMaterial({ color: 0x9aa58a, roughness: 1, metalness: 0 });
-			// Sopra l'ortofoto del km² (1 m/px) si sovrappongono le finestre ad alta risoluzione
-			// attorno alla camera e, da molto vicino, una grana fine che nasconde la sfocatura.
+			const mat = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+			// Il colore viene dall'ortofoto del km² (1 m/px) se è caricata, altrimenti dalla vista d'insieme.
+			// Sopra si sovrappongono le finestre ad alta risoluzione attorno alla camera e, da molto
+			// vicino, una grana fine che nasconde la sfocatura.
 			const chunkOrigin = new Vector2(e - area.e0, n - area.n0);
 			lit(mat, 'terrain', (shader) => {
 				Object.assign(shader.uniforms, ortho.uniforms, { uChunk: { value: chunkOrigin } });
@@ -149,18 +283,13 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 					.replace(
 						'#include <map_fragment>',
 						/* glsl */ `#include <map_fragment>
+						#ifndef USE_MAP
+							diffuseColor.rgb *= texture2D( uOverview, vLv / uAreaSize ).rgb;
+						#endif
 						diffuseColor.rgb = orthoDetail( diffuseColor.rgb, vLv, 0.0 );
 						float grain = texture2D( uNoise, vLv * 0.83 ).r * 0.6 + texture2D( uNoise, vLv * 0.097 ).r * 0.4;
 						diffuseColor.rgb *= 1.0 + ( grain - 0.5 ) * 0.4 * ( 1.0 - smoothstep( 6.0, 80.0, length( vViewPosition ) ) );`,
 					);
-			});
-			loader.load(`${frame.dataDir}ortho/${e / 1000}_${n / 1000}.jpg`, (tex) => {
-				tex.colorSpace = SRGBColorSpace;
-				tex.anisotropy = anisotropy;
-				mat.map = tex;
-				mat.color.set(0xffffff);
-				mat.needsUpdate = true;
-				ortho.addChunk(tex.image as CanvasImageSource, e, n);
 			});
 
 			// Errore di ogni livello: quantile dello scarto tra griglia piena e interpolazione bilineare.
@@ -195,100 +324,137 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 				}
 				return max;
 			});
-			// le skirt devono coprire anche gli scarti massimi, non solo il quantile
-			const skirt = Math.max(...maxErrors) + 2;
 
-			const meshes = LEVEL_STEPS.map((s, li) => {
-				const k = 1000 / s;
-				const m = s / step;
-				const side = k + 1;
-				const count = side * side + 4 * side;
-				const pos = new Float32Array(count * 3);
-				const nor = new Float32Array(count * 3);
-				const uv = new Float32Array(count * 2);
-				for (let j = 0; j < side; j++)
-					for (let i = 0; i < side; i++) {
-						const c = c0 + i * m;
-						const r = r0 + j * m;
-						const v = j * side + i;
-						const height = H(c, r);
-						local(e + i * s, n + j * s, height < lakeLevel - 0.15 ? height - LAKE_BED_DROP : height, pos, v * 3);
-						// normale dalla griglia piena: i livelli grossolani conservano il rilievo nella luce
-						const dE = (H(c + 1, r) - H(c - 1, r)) / (2 * step);
-						const dN = (H(c, r + 1) - H(c, r - 1)) / (2 * step);
-						const len = Math.hypot(dE, 1, dN);
-						nor[v * 3] = -dE / len;
-						nor[v * 3 + 1] = 1 / len;
-						nor[v * 3 + 2] = dN / len;
-						uv[v * 2] = i / k;
-						uv[v * 2 + 1] = j / k;
-					}
-				// vertici dei bordi abbassati per le skirt
-				const edgeIdx = [
-					(t: number) => t,
-					(t: number) => k * side + t,
-					(t: number) => t * side,
-					(t: number) => t * side + k,
-				];
-				edgeIdx.forEach((edge, ei) => {
-					for (let t = 0; t < side; t++) {
-						const src = edge(t);
-						const dst = side * side + ei * side + t;
-						pos[dst * 3] = pos[src * 3];
-						pos[dst * 3 + 1] = pos[src * 3 + 1] - skirt;
-						pos[dst * 3 + 2] = pos[src * 3 + 2];
-						nor.copyWithin(dst * 3, src * 3, src * 3 + 3);
-						uv.copyWithin(dst * 2, src * 2, src * 2 + 2);
-					}
-				});
+			// Ingombro del km² dalle quote estreme, senza costruire la mesh fine.
+			let lo = Infinity;
+			let hi = -Infinity;
+			for (let j = 0; j <= full; j++)
+				for (let i = 0; i <= full; i++) {
+					const height = H(c0 + i, r0 + j);
+					if (height < lo) lo = height;
+					if (height > hi) hi = height;
+				}
+			if (lo < lakeLevel - 0.15) lo -= LAKE_BED_DROP;
+			const min = new Vector3(Infinity, Infinity, Infinity);
+			const max = new Vector3(-Infinity, -Infinity, -Infinity);
+			for (const [de, dn] of [[0, 0], [1000, 0], [0, 1000], [1000, 1000]])
+				for (const height of [lo, hi]) {
+					local(e + de, n + dn, height, corner, 0);
+					min.set(Math.min(min.x, corner[0]), Math.min(min.y, corner[1]), Math.min(min.z, corner[2]));
+					max.set(Math.max(max.x, corner[0]), Math.max(max.y, corner[1]), Math.max(max.z, corner[2]));
+				}
 
-				const geom = new BufferGeometry();
-				geom.setAttribute('position', new BufferAttribute(pos, 3));
-				geom.setAttribute('normal', new BufferAttribute(nor, 3));
-				geom.setAttribute('uv', new BufferAttribute(uv, 2));
-				geom.setIndex(indices[li]);
-				geom.computeBoundingSphere();
-				geom.computeBoundingBox();
-				const mesh = new Mesh(geom, mat);
-				mesh.name = `terrain_${e / 1000}_${n / 1000}_lod${li}`;
-				mesh.castShadow = true;
-				mesh.receiveShadow = true;
-				mesh.visible = li === LEVEL_STEPS.length - 1;
-				group.add(mesh);
-				return mesh;
-			});
-
-			const box = meshes[0].geometry.boundingBox!;
-			chunks.push({ meshes, errors, level: LEVEL_STEPS.length - 1, box: { min: box.min.clone(), max: box.max.clone() } });
+			const ch: Chunk = {
+				e,
+				n,
+				mat,
+				meshes: LEVEL_STEPS.map(() => null),
+				idle: LEVEL_STEPS.map(() => 0),
+				errors,
+				// le skirt devono coprire anche gli scarti massimi, non solo il quantile
+				skirt: Math.max(...maxErrors) + 2,
+				want: coarsest,
+				level: coarsest,
+				box: { min, max },
+				map: null,
+				mapState: 'none',
+				mapIdle: 0,
+				d: Infinity,
+			};
+			buildLevel(ch, coarsest);
+			ch.meshes[coarsest]!.visible = true;
+			chunks.push(ch);
 		}
 
 	const closest = new Vector3();
+	const lastCam = new Vector3(Infinity, 0, 0);
+	const queue: Chunk[] = [];
 	return {
 		group,
-		/** Sceglie il livello di ogni km² in base all'errore proiettato in pixel. */
-		update(camera: PerspectiveCamera, viewportHeight: number) {
+		/**
+		 * Sceglie il livello di ogni km² in base all'errore proiettato in pixel, costruisce quelli che
+		 * mancano e libera quelli che non servono più.
+		 * @param viewportHeight altezza della vista in pixel CSS
+		 * @param pixelRatio pixel fisici per pixel CSS: decide fin dove serve l'ortofoto a 1 m/px
+		 */
+		update(camera: PerspectiveCamera, viewportHeight: number, pixelRatio = 1, dt = 1 / 60) {
 			const k = viewportHeight / (2 * Math.tan(MathUtils.degToRad(camera.fov) / 2));
 			const cam = camera.position;
+			// La vista d'insieme ha 2 m/px: l'ortofoto del km² serve finché un suo pixel ne copre più di uno a schermo.
+			const mapRange = (1000 / ortho.overviewPxPerKm) * k * pixelRatio;
+			queue.length = 0;
 			for (const ch of chunks) {
 				closest.copy(cam).clamp(ch.box.min, ch.box.max);
-				const d = Math.max(closest.distanceTo(cam), 1);
-				let level = 0;
-				for (let l = LEVEL_STEPS.length - 1; l > 0; l--) {
-					const limit = MAX_PIXEL_ERROR * (l > ch.level ? HYSTERESIS : 1);
+				const d = (ch.d = Math.max(closest.distanceTo(cam), 1));
+				let want = 0;
+				for (let l = coarsest; l > 0; l--) {
+					const limit = MAX_PIXEL_ERROR * (l > ch.want ? HYSTERESIS : 1);
 					if ((ch.errors[l] * k) / d <= limit) {
-						level = l;
+						want = l;
 						break;
 					}
 				}
+				ch.want = want;
+				if (!ch.meshes[want]) queue.push(ch);
+
+				if (ch.mapState === 'none') {
+					ch.mapIdle += dt;
+					if (d < mapRange && ch.mapIdle >= 0) void loadMap(ch);
+				} else if (d > mapRange * MAP_MARGIN) {
+					ch.mapIdle += dt;
+					if (ch.mapIdle > KEEP_SECONDS || ch.mapState === 'loading') dropMap(ch);
+				} else ch.mapIdle = 0;
+			}
+
+			// prima i km² più vicini; dopo un salto (o al primo frame) tutto subito, per non vedere il terreno grossolano
+			if (queue.length) {
+				queue.sort((a, b) => a.d - b.d);
+				const all = cam.distanceTo(lastCam) > JUMP;
+				const start = performance.now();
+				for (const ch of queue) {
+					buildLevel(ch, ch.want);
+					if (!all && performance.now() - start > BUILD_BUDGET_MS) break;
+				}
+			}
+			lastCam.copy(cam);
+
+			for (const ch of chunks) {
+				// si mostra il livello costruito più vicino a quello voluto, a parità il più fine
+				let level = ch.want;
+				for (let o = 1; !ch.meshes[level]; o++) {
+					if (ch.meshes[ch.want - o]) level = ch.want - o;
+					else if (ch.meshes[ch.want + o]) level = ch.want + o;
+				}
 				if (level !== ch.level) {
-					ch.meshes[ch.level].visible = false;
-					ch.meshes[level].visible = true;
+					const old = ch.meshes[ch.level];
+					if (old) old.visible = false;
+					ch.meshes[level]!.visible = true;
 					ch.level = level;
+				}
+				for (let l = 0; l < coarsest; l++) {
+					if (!ch.meshes[l]) continue;
+					if (l === level || l === ch.want) ch.idle[l] = 0;
+					else if ((ch.idle[l] += dt) > KEEP_SECONDS) dropLevel(ch, l);
 				}
 			}
 		},
 		get levels() {
 			return chunks.map((c) => c.level);
+		},
+		/** Per le misure: livelli costruiti e ortofoto dei km² in memoria. */
+		get stats() {
+			let meshes = 0;
+			let vertices = 0;
+			let maps = 0;
+			for (const ch of chunks) {
+				if (ch.map) maps++;
+				ch.meshes.forEach((m) => {
+					if (!m) return;
+					meshes++;
+					vertices += m.geometry.attributes.position.count;
+				});
+			}
+			return { meshes, vertices, maps };
 		},
 	};
 }

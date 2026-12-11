@@ -5,8 +5,37 @@ export interface Meta {
 	step: number;
 	cols: number;
 	rows: number;
+	/** Quote di `terrain.dem`: quota = min + valore a 16 bit * scale. */
+	terrain: { min: number; scale: number };
 	orthoPx: number;
+	/** Pixel per km² di `overview.jpg`. */
+	overviewPx?: number;
 	geo: { spacing: number; cols: number; rows: number; lat: number[]; lon: number[]; dh: number[] };
+}
+
+/**
+ * Quote LN02 da `terrain.dem` (lo scrive encodeHeights in scripts/prepare-data.mjs): valori a 16 bit,
+ * ognuno come differenza a zig-zag dalla stima fatta con i vicini (sinistra + sotto - diagonale);
+ * prima tutti i byte bassi, poi quelli alti, compressi con gzip.
+ */
+export async function decodeHeights(res: Response, meta: Meta): Promise<Float32Array> {
+	if (!res.ok || !res.body) throw new Error(`terrain.dem: ${res.status}`);
+	const bytes = new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+	const { cols, rows } = meta;
+	const { min, scale } = meta.terrain;
+	const count = cols * rows;
+	if (bytes.length !== count * 2) throw new Error('terrain.dem non corrisponde a meta.json: esegui "pnpm prepare-data"');
+	const q = new Uint16Array(count);
+	const heights = new Float32Array(count);
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const i = r * cols + c;
+			const pred = r && c ? q[i - 1] + q[i - cols] - q[i - cols - 1] : c ? q[i - 1] : r ? q[i - cols] : 0;
+			const z = bytes[i] | (bytes[count + i] << 8);
+			q[i] = pred + ((z >>> 1) ^ -(z & 1));
+			heights[i] = min + q[i] * scale;
+		}
+	return heights;
 }
 
 // Ellissoide WGS84

@@ -21,7 +21,7 @@ import { CITIES, cityUrl, currentCity } from './cities';
 import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
-import { GeoFrame, type Meta } from './geo';
+import { decodeHeights, GeoFrame, type Meta } from './geo';
 import { Minimap } from './minimap';
 import { Ortho } from './ortho';
 import { PathTour } from './path';
@@ -65,14 +65,17 @@ async function main() {
 	setupCityUi();
 	loadingText.textContent = `Carico il terreno di ${city.name}…`;
 	const dataDir = `data/${city.id}/`;
-	const [meta, buf] = await Promise.all([
-		fetch(`${dataDir}meta.json`).then((r) => {
-			if (!r.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);
-			return r.json() as Promise<Meta>;
-		}),
-		fetch(`${dataDir}terrain.bin`).then((r) => r.arrayBuffer()),
-	]);
-	const frame = new GeoFrame(meta, new Float32Array(buf), dataDir);
+	// meta.json e quote partono da index.html, prima che arrivi questo codice; qui solo se la città è un'altra
+	const early = (window as { __early?: { id: string; meta: Promise<Response>; terrain: Promise<Response> } }).__early;
+	const request = (file: 'meta' | 'terrain', name: string) => (early?.id === city.id ? early[file] : fetch(`${dataDir}${name}`));
+	const terrainRes = request('terrain', 'terrain.dem');
+	const metaRes = await request('meta', 'meta.json');
+	if (!metaRes.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);
+	const meta = (await metaRes.json()) as Meta;
+	if (!meta.terrain) throw new Error(`Dati di ${city.name} in un formato vecchio: esegui "pnpm prepare-data"`);
+	const heights = await decodeHeights(await terrainRes, meta);
+	performance.mark('dati');
+	const frame = new GeoFrame(meta, heights, dataDir);
 
 	// L'antialiasing lo fa il buffer HDR del compositore (MSAA), non il canvas.
 	// Profondità standard, non logaritmica: quella logaritmica scrive la profondità nel fragment shader
@@ -106,6 +109,7 @@ async function main() {
 	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel);
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
+	performance.mark('terreno');
 
 	// Edifici e alberi
 	const { tiles: buildings, lod: buildingLod } = createBuildings(frame, camera, renderer, lit, ortho);
@@ -151,6 +155,8 @@ async function main() {
 		controls.teleport(e, n, up, MathUtils.radToDeg(controls.yaw), MathUtils.radToDeg(controls.pitch));
 		flash(`E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`);
 	}, city.name);
+
+	ortho.onOverview((image) => minimap.setOverview(image));
 
 	// Percorso disegnato a clic (tasto P)
 	const tourPanel = $('tour');
@@ -264,10 +270,12 @@ async function main() {
 
 	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer } });
 	loading.classList.add('done');
+	performance.mark('scena');
 
 	const clock = new Clock();
 	const view = new Vector3();
 	let statusTimer = 0;
+	let firstFrame = false;
 	const frameLoop = () => {
 		const dt = clock.getDelta();
 		controls.analog.forward = touch.move.y;
@@ -284,7 +292,7 @@ async function main() {
 			atmosphere.resize();
 		}
 		lake?.update(dt);
-		terrain.update(camera, innerHeight);
+		terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt);
 		atmosphere.update(dt);
 		buildings.update();
 		buildingLod.update(camera.position, dt);
@@ -293,6 +301,10 @@ async function main() {
 		camera.getWorldDirection(view);
 		ortho.update(dt, here.e, here.n, view.x, -view.z, height);
 		composer.render(dt);
+		if (!firstFrame) {
+			firstFrame = true;
+			performance.mark('primo-frame');
+		}
 		minimap.update();
 
 		statusTimer -= dt;

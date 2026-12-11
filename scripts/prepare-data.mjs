@@ -1,13 +1,15 @@
 // Scarica e prepara i dati swisstopo per ogni città, in public/data/<città>/:
-//   - swissALTI3D (2 m) da STAC  -> terrain.bin (Float32, quote LN02)
-//   - SWISSIMAGE da WMS          -> ortho/<E>_<N>.jpg (un file per km²)
+//   - swissALTI3D (2 m) da STAC  -> terrain.dem (quote LN02 a 16 bit, differenze compresse con gzip)
+//   - SWISSIMAGE da WMS          -> ortho/<E>_<N>.jpg (un file per km²), overview.jpg e overview-low.jpg
+//                                   (tutta l'area in un'immagine sola, a 2 e a 8 m/px circa)
 //   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in meta.json
 //   - swissNAMES3D (toponimi)     -> names.json
 // più i decoder Draco di three.js in public/draco (servono per gli edifici 3D).
 //
 // Uso: node scripts/prepare-data.mjs [--force] [lugano bellinzona …]   (senza nomi: tutte)
 
-import { access, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { fromArrayBuffer } from 'geotiff';
 
 // Area di ogni città in LV95 (EPSG:2056), allineata al chilometro.
@@ -18,6 +20,8 @@ const CITIES = {
 };
 const STEP = 4; // passo della griglia del terreno in metri
 const ORTHO_PX = 1024; // pixel per lato di ogni km² di ortofoto
+const OVERVIEW_MAX = 4096; // lato massimo dell'ortofoto d'insieme
+const OVERVIEW_LOW = 4; // la versione leggera ha un quarto dei pixel per lato
 const args = process.argv.slice(2);
 const FORCE = args.includes('--force');
 const chosen = args.filter((a) => !a.startsWith('-'));
@@ -64,6 +68,49 @@ function lv95ToWgs84Approx(e, n) {
 
 
 // ---------------------------------------------------------------- terreno
+// Formato di terrain.dem (lo legge decodeHeights in src/geo.ts): quote a 16 bit (min + q * scale),
+// ogni nodo come differenza dalla stima fatta con i vicini già scritti (sinistra + sotto - diagonale),
+// a zig-zag perché le differenze piccole di segno opposto diventino numeri piccoli; prima tutti i
+// byte bassi, poi tutti quelli alti, e gzip sopra. Circa un quinto del Float32 di partenza.
+function encodeHeights(heights, cols, rows) {
+	let min = Infinity, max = -Infinity;
+	for (const h of heights) {
+		if (h < min) min = h;
+		if (h > max) max = h;
+	}
+	const scale = Math.max(0.01, (max - min) / 65535);
+	const count = cols * rows;
+	const q = new Uint16Array(count);
+	for (let i = 0; i < count; i++) q[i] = Math.round((heights[i] - min) / scale);
+	const bytes = new Uint8Array(count * 2);
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const i = r * cols + c;
+			const pred = r && c ? q[i - 1] + q[i - cols] - q[i - cols - 1] : c ? q[i - 1] : r ? q[i - cols] : 0;
+			const d = ((q[i] - pred) << 16) >> 16;
+			const z = ((d << 1) ^ (d >> 15)) & 0xffff;
+			bytes[i] = z & 255;
+			bytes[count + i] = z >> 8;
+		}
+	return { min, scale, data: gzipSync(bytes, { level: 9 }) };
+}
+
+function decodeHeights(data, cols, rows, { min, scale }) {
+	const bytes = gunzipSync(data);
+	const count = cols * rows;
+	const q = new Uint16Array(count);
+	const heights = new Float32Array(count);
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const i = r * cols + c;
+			const pred = r && c ? q[i - 1] + q[i - cols] - q[i - cols - 1] : c ? q[i - 1] : r ? q[i - cols] : 0;
+			const z = bytes[i] | (bytes[count + i] << 8);
+			q[i] = pred + ((z >>> 1) ^ -(z & 1));
+			heights[i] = min + q[i] * scale;
+		}
+	return heights;
+}
+
 async function listAltiTiles() {
 	const sw = lv95ToWgs84Approx(AREA.e0, AREA.n0);
 	const ne = lv95ToWgs84Approx(AREA.e1, AREA.n1);
@@ -88,10 +135,14 @@ async function listAltiTiles() {
 async function buildTerrain() {
 	const cols = (AREA.e1 - AREA.e0) / STEP + 1;
 	const rows = (AREA.n1 - AREA.n0) / STEP + 1;
-	const out = `${OUT}/terrain.bin`;
-	if (!FORCE && (await exists(out))) {
-		console.log('terreno: già presente');
-		return { cols, rows };
+	const out = `${OUT}/terrain.dem`;
+	await rm(`${OUT}/terrain.bin`, { force: true }); // formato precedente
+	if (!FORCE && (await exists(out)) && (await exists(`${OUT}/meta.json`))) {
+		const { terrain } = JSON.parse(await readFile(`${OUT}/meta.json`, 'utf8'));
+		if (terrain) {
+			console.log('terreno: già presente');
+			return { cols, rows, terrain, heights: decodeHeights(await readFile(out), cols, rows, terrain) };
+		}
 	}
 
 	console.log('terreno: cerco i tile swissALTI3D…');
@@ -172,9 +223,12 @@ async function buildTerrain() {
 			heights[r * cols + c] = a * (1 - ty) + b * ty;
 		}
 	}
-	await writeFile(out, new Uint8Array(heights.buffer));
-	console.log(`terreno: ${cols}×${rows} nodi scritti`);
-	return { cols, rows };
+	const { min, scale, data } = encodeHeights(heights, cols, rows);
+	await writeFile(out, data);
+	const terrain = { min, scale };
+	console.log(`terreno: ${cols}×${rows} nodi scritti, ${(data.length / 1e6).toFixed(1)} MB, passo di quota ${(scale * 100).toFixed(1)} cm`);
+	// le quote come le vedrà la pagina, arrotondate
+	return { cols, rows, terrain, heights: decodeHeights(data, cols, rows, terrain) };
 }
 
 // ---------------------------------------------------------------- ortofoto
@@ -190,6 +244,25 @@ async function buildOrtho() {
 		done++;
 	});
 	console.log(`ortofoto: ${done} nuove immagini`);
+}
+
+/** Tutta l'area in un'immagine sola: quella che si vede da lontano e nella minimappa. */
+async function buildOverview() {
+	const kmE = (AREA.e1 - AREA.e0) / 1000;
+	const kmN = (AREA.n1 - AREA.n0) / 1000;
+	const px = Math.min(512, Math.floor(OVERVIEW_MAX / Math.max(kmE, kmN)));
+	for (const [name, perKm] of [['overview.jpg', px], ['overview-low.jpg', px / OVERVIEW_LOW]]) {
+		const file = `${OUT}/${name}`;
+		if (!FORCE && (await exists(file))) continue;
+		const url =
+			'https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.swissimage' +
+			`&STYLES=&CRS=EPSG:2056&BBOX=${AREA.e0},${AREA.n0},${AREA.e1},${AREA.n1}` +
+			`&WIDTH=${kmE * perKm}&HEIGHT=${kmN * perKm}&FORMAT=image/jpeg`;
+		const bytes = await fetchRetry(url, 'bin');
+		await writeFile(file, bytes);
+		console.log(`ortofoto d'insieme: ${name}, ${kmE * perKm}×${kmN * perKm} px, ${(bytes.length / 1e6).toFixed(1)} MB`);
+	}
+	return px;
 }
 
 // ---------------------------------------------------------------- REFRAME
@@ -279,7 +352,7 @@ function linePoint(lines) {
 	return best;
 }
 
-async function buildNames(cols) {
+async function buildNames(cols, heights) {
 	const out = `${OUT}/names.json`;
 	if (!FORCE && (await exists(out))) {
 		console.log('toponimi: già presenti');
@@ -297,8 +370,6 @@ async function buildNames(cols) {
 		if (page.length < 200) break;
 	}
 
-	const bin = await readFile(`${OUT}/terrain.bin`);
-	const heights = new Float32Array(bin.buffer, bin.byteOffset, bin.length / 4);
 	const heightAt = (e, n) => heights[Math.round((n - n0) / STEP) * cols + Math.round((e - e0) / STEP)];
 
 	const byKey = new Map();
@@ -342,14 +413,15 @@ for (const id of chosen.length ? chosen : Object.keys(CITIES)) {
 		for (let e = AREA.e0; e < AREA.e1; e += 1000) kmTiles.push({ e, n });
 	await mkdir(`${OUT}/ortho`, { recursive: true });
 
-	const { cols, rows } = await buildTerrain();
+	const { cols, rows, terrain, heights } = await buildTerrain();
 	await buildOrtho();
+	const overviewPx = await buildOverview();
 	const geo = await buildGeoGrid();
-	await buildNames(cols);
+	await buildNames(cols, heights);
 
 	await writeFile(
 		`${OUT}/meta.json`,
-		JSON.stringify({ area: AREA, step: STEP, cols, rows, orthoPx: ORTHO_PX, geo }, null, '\t'),
+		JSON.stringify({ area: AREA, step: STEP, cols, rows, terrain, orthoPx: ORTHO_PX, overviewPx, geo }, null, '\t'),
 	);
 	console.log(`fatto: ${OUT}/meta.json`);
 }

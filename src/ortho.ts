@@ -1,5 +1,4 @@
 import {
-	CanvasTexture,
 	DataTexture,
 	LinearFilter,
 	LinearMipmapLinearFilter,
@@ -19,7 +18,8 @@ import type { GeoFrame } from './geo';
  * Ortofoto a più risoluzioni, campionata per coordinata LV95 e condivisa da terreno,
  * tetti e alberi:
  *
- *  - una vista d'insieme di tutta l'area (circa 2 m/px), composta dai km² già scaricati;
+ *  - una vista d'insieme di tutta l'area (circa 2 m/px): un'immagine sola preparata con i dati,
+ *    preceduta da una versione leggera (8 m/px) che arriva subito;
  *  - tre finestre mobili centrate davanti alla camera, riempite in streaming con i tile
  *    WMTS di SWISSIMAGE a 50, 25 e 10 cm/px.
  *
@@ -145,11 +145,9 @@ export class Ortho {
 	/** Caselle già riempite: 8×8, un canale per finestra (vedi sopra). */
 	private valid: DataTexture;
 	private inflight = 0;
-	private overview: HTMLCanvasElement;
-	private overviewTex: CanvasTexture;
-	private overviewDirty = false;
-	private overviewTimer = 0;
-	private pxPerKm: number;
+	private overviewListeners: ((image: ImageBitmap) => void)[] = [];
+	/** Pixel per km² della vista d'insieme completa (non di quella leggera che la precede). */
+	readonly overviewPxPerKm: number;
 
 	constructor(frame: GeoFrame, renderer: WebGLRenderer) {
 		this.frame = frame;
@@ -157,19 +155,14 @@ export class Ortho {
 		const { area } = frame.meta;
 		const anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-		// Vista d'insieme: 512 px per km² finché l'area sta in una texture da 4096.
+		// Vista d'insieme: 512 px per km² finché l'area sta in una texture da 4096 (lo decide prepare-data).
 		const kmE = (area.e1 - area.e0) / 1000;
 		const kmN = (area.n1 - area.n0) / 1000;
-		this.pxPerKm = Math.min(512, Math.floor(4096 / Math.max(kmE, kmN)));
-		this.overview = document.createElement('canvas');
-		this.overview.width = kmE * this.pxPerKm;
-		this.overview.height = kmN * this.pxPerKm;
-		const ctx = this.overview.getContext('2d')!;
-		ctx.fillStyle = '#5f6b52';
-		ctx.fillRect(0, 0, this.overview.width, this.overview.height);
-		this.overviewTex = new CanvasTexture(this.overview);
-		this.overviewTex.colorSpace = SRGBColorSpace;
-		this.overviewTex.anisotropy = anisotropy;
+		this.overviewPxPerKm = frame.meta.overviewPx ?? Math.min(512, Math.floor(4096 / Math.max(kmE, kmN)));
+		// un colore medio finché non arriva la prima immagine
+		const placeholder = new DataTexture(new Uint8Array([0x5f, 0x6b, 0x52, 255]), 1, 1, RGBAFormat, UnsignedByteType);
+		placeholder.colorSpace = SRGBColorSpace;
+		placeholder.needsUpdate = true;
 
 		this.layers = LEVELS.map(({ z, res, maxAgl }) => {
 			const size = TILE_PX * GRID;
@@ -197,7 +190,7 @@ export class Ortho {
 
 		const frac = (v: number) => v - Math.floor(v);
 		this.uniforms = {
-			uOverview: { value: this.overviewTex },
+			uOverview: { value: placeholder },
 			uNoise: { value: makeNoise() },
 			uValid: { value: this.valid },
 			uAreaSize: { value: new Vector2(area.e1 - area.e0, area.n1 - area.n0) },
@@ -212,16 +205,41 @@ export class Ortho {
 		this.layers.forEach((l, i) => {
 			this.uniforms[`uClip${i}`] = { value: l.color };
 		});
+		void this.loadOverview(anisotropy);
 	}
 
-	/** Aggiunge alla vista d'insieme l'ortofoto di un km² (angolo sud-ovest e, n). */
-	addChunk(image: CanvasImageSource, e: number, n: number) {
-		const { area } = this.frame.meta;
-		const px = this.pxPerKm;
-		const x = ((e - area.e0) / 1000) * px;
-		const y = ((area.n1 - n) / 1000 - 1) * px;
-		this.overview.getContext('2d')!.drawImage(image, x, y, px, px);
-		this.overviewDirty = true;
+	/**
+	 * Chiamata con ogni immagine della vista d'insieme appena decodificata (prima la leggera, poi la
+	 * completa), capovolta: la riga 0 è il sud. L'immagine vale solo durante la chiamata. Va
+	 * registrata nello stesso giro di eventi in cui si crea `Ortho`.
+	 */
+	onOverview(fn: (image: ImageBitmap) => void) {
+		this.overviewListeners.push(fn);
+	}
+
+	private async loadOverview(anisotropy: number) {
+		for (const name of ['overview-low.jpg', 'overview.jpg']) {
+			try {
+				const res = await fetch(this.frame.dataDir + name);
+				if (!res.ok) throw new Error(String(res.status));
+				// decodifica fuori dal thread principale; capovolta qui perché le ImageBitmap ignorano flipY
+				const bitmap = await createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
+				for (const fn of this.overviewListeners) fn(bitmap);
+				const tex = new Texture(bitmap);
+				tex.flipY = false;
+				tex.colorSpace = SRGBColorSpace;
+				tex.anisotropy = anisotropy;
+				tex.userData.size = [bitmap.width, bitmap.height];
+				tex.onUpdate = () => bitmap.close(); // dopo l'invio alla GPU
+				tex.needsUpdate = true;
+				// gli shader condividono questo oggetto uniform: basta cambiarne il valore
+				const old = this.uniforms.uOverview.value as Texture;
+				this.uniforms.uOverview.value = tex;
+				old.dispose();
+			} catch (err) {
+				console.warn(`Vista d'insieme: ${name} non caricata (esegui "pnpm prepare-data")`, err);
+			}
+		}
 	}
 
 	/**
@@ -231,14 +249,6 @@ export class Ortho {
 	 * @param agl   altezza della camera dal suolo
 	 */
 	update(dt: number, e: number, n: number, dirE: number, dirN: number, agl: number) {
-		// la vista d'insieme si ricarica al massimo due volte al secondo mentre arrivano i km²
-		this.overviewTimer -= dt;
-		if (this.overviewDirty && this.overviewTimer <= 0) {
-			this.overviewTex.needsUpdate = true;
-			this.overviewDirty = false;
-			this.overviewTimer = 0.5;
-		}
-
 		const { area } = this.frame.meta;
 		const wanted: { layer: Layer; slot: Slot; index: number; d: number; li: number }[] = [];
 		let uploads = 0;

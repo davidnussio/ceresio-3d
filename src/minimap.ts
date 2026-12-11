@@ -40,6 +40,18 @@ export class Minimap {
 	private dpr = Math.min(devicePixelRatio, 2);
 	private names: PlaceName[] = [];
 
+	/** Ortofoto di tutta l'area (riga 0 = sud, come la fornisce `Ortho.onOverview`): diventa lo sfondo. */
+	setOverview(image: ImageBitmap) {
+		const { width, height } = this.mosaic;
+		const ctx = this.mosaic.getContext('2d')!;
+		ctx.save();
+		ctx.translate(0, height);
+		ctx.scale(1, -1);
+		ctx.drawImage(image, 0, 0, width, height);
+		ctx.restore();
+		this.last = 0; // ridisegna subito
+	}
+
 	constructor(
 		private frame: GeoFrame,
 		private camera: PerspectiveCamera,
@@ -56,22 +68,6 @@ export class Minimap {
 		const mctx = this.mosaic.getContext('2d')!;
 		mctx.fillStyle = '#2b3540';
 		mctx.fillRect(0, 0, this.mosaic.width, this.mosaic.height);
-		for (let n = area.n0; n < area.n1; n += 1000)
-			for (let e = area.e0; e < area.e1; e += 1000) {
-				const img = new Image();
-				img.onload = () => {
-					mctx.drawImage(
-						img,
-						((e - area.e0) / 1000) * MOSAIC_PX_PER_KM,
-						((area.n1 - n - 1000) / 1000) * MOSAIC_PX_PER_KM,
-						MOSAIC_PX_PER_KM,
-						MOSAIC_PX_PER_KM,
-					);
-					this.last = 0; // ridisegna subito
-				};
-				img.src = `${frame.dataDir}ortho/${e / 1000}_${n / 1000}.jpg`;
-			}
-
 		fetch(`${frame.dataDir}names.json`)
 			.then((r) => (r.ok ? r.json() : []))
 			.then((names: PlaceName[]) => {

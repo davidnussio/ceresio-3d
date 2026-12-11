@@ -4,6 +4,19 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 		<meta name="theme-color" content="#1b2530" />
+		<link rel="preconnect" href="https://wmts.geo.admin.ch" crossorigin />
+		<link rel="preconnect" href="https://3d.geo.admin.ch" crossorigin />
+		<script>
+			// I dati della città partono subito, senza aspettare il codice della pagina (li raccoglie src/main.ts).
+			(function () {
+				var id = new URLSearchParams(location.search).get('citta') || 'lugano';
+				if (!/^[a-z]+$/.test(id)) id = 'lugano';
+				var dir = 'data/' + id + '/';
+				var early = (window.__early = { id: id, meta: fetch(dir + 'meta.json'), terrain: fetch(dir + 'terrain.dem') });
+				early.meta.catch(function () {});
+				early.terrain.catch(function () {});
+			})();
+		</script>
 		<title>Ticino 3D</title>
 	</head>
 	<body>
