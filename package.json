@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "prepare-data": "node scripts/prepare-data.mjs",
+    "anima": "node scripts/anima-modello.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build --base ./",
     "preview": "vite preview"

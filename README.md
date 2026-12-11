@@ -197,3 +197,36 @@ punto guardato. Riceve luce, ombre e foschia come terreno ed edifici e proietta 
 animazioni parte la prima; `K` passa alla successiva. Sono letti anche i file compressi con Draco o meshopt;
 non le texture KTX2 e non i `.gltf` con file esterni. Il codice è in `src/model.ts`; il decoder meshopt
 arriva solo al primo modello, non all'avvio.
+
+## Animare una persona
+
+Un personaggio generato da una foto è di solito una mesh ferma, senza scheletro: caricato così resta in posa.
+`scripts/anima-modello.mjs` gli aggiunge ossa e animazioni e scrive un nuovo `.glb` da trascinare nell'app:
+
+```bash
+pnpm anima ~/Downloads/persona.glb --cammina --balla
+```
+
+| Opzione | Animazione |
+| --- | --- |
+| `--cammina` | camminata sul posto |
+| `--balla` | molleggio sulle ginocchia, anche e busto a tempo |
+| `--saluta` | inchino di saluto |
+| `--canta` | testa alta che ondeggia, petto che respira |
+| `--canta-e-balla` | corpo del ballo, testa e petto del canto |
+| `--tutte` | tutte e cinque (vale anche senza nessuna scelta) |
+
+Le clip finiscono nel file nell'ordine scritto: la prima parte da sola nell'app, `K` passa alla successiva.
+Senza `-o` il risultato è `<nome>-animato.glb` accanto all'originale, che non viene toccato; `--sovrascrivi`
+scrive sul file di partenza. `--davanti +z` o `-z` dice da che parte guarda la persona quando le punte dei
+piedi non bastano a capirlo.
+
+Lo script non usa altri programmi. Taglia la mesh a fette orizzontali e ne ricava le quote: il cavallo è dove
+le due gambe diventano un pezzo solo, il collo è la fetta più stretta sotto la testa, il resto segue le
+proporzioni del corpo. Lo scheletro ha dieci ossa: bacino, schiena, petto, testa e tre per gamba. Il peso di
+ogni vertice dipende quasi solo dalla quota, così giacca, braccia e mani seguono il busto senza strappi.
+
+Limiti: la persona deve essere in piedi, con l'asse y verso l'alto e le gambe separate. Le braccia non hanno
+ossa proprie, quindi non c'è una mano che saluta: per quella serve un modello con le braccia staccate dal corpo
+e uno scheletro vero. La bocca non si muove. Non legge i file compressi (Draco, meshopt) né quelli che hanno
+già uno scheletro.
