@@ -4,6 +4,10 @@ import './atmospherePanel.css';
 const STORAGE_KEY = 'ceresio3d.atmosfera';
 const MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
 /** Tasti che un cursore o un pulsante usano per sé: non devono anche muovere la camera. */
+/** Scorrimento del tempo: minuti simulati al secondo, cioè un giorno in due minuti. */
+const PLAY_RATE = 12;
+/** A notte fonda cambia poco: la si attraversa più in fretta. */
+const NIGHT_RATE = 4;
 const OWN_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space', 'Enter'];
 
 // Il cursore della foschia è logaritmico: da un'aria tersa (450 km) alla nebbia fitta (140 m).
@@ -11,7 +15,7 @@ const hazeSpan = Math.log(HAZE_RANGE[1] / HAZE_RANGE[0]);
 const hazeFromSlider = (v: number) => HAZE_RANGE[0] * Math.exp((v / 100) * hazeSpan);
 const hazeToSlider = (haze: number) => (Math.log(haze / HAZE_RANGE[0]) / hazeSpan) * 100;
 
-const clock = (minutes: number) => `${Math.floor(minutes / 60)}:${String(Math.round(minutes % 60)).padStart(2, '0')}`;
+const clock = (minutes: number) => `${Math.floor(minutes / 60)}:${String(Math.floor(minutes % 60)).padStart(2, '0')}`;
 function distance(meters: number) {
 	if (meters >= 10000) return `${Math.round(meters / 1000)} km`;
 	if (meters >= 1000) return `${(meters / 1000).toFixed(1).replace('.', ',')} km`;
@@ -37,6 +41,7 @@ function saved(): Partial<AtmosphereSettings> {
 
 /**
  * Tasto 🌤 e pannello per ora del giorno, mese, meteo, foschia e nuvole (tasto L).
+ * «Scorri» fa passare le ore da sole, anche a pannello chiuso.
  * Le scelte restano in localStorage; «Predefinito» torna alla luce dell'ortofoto.
  */
 export function createAtmospherePanel(atmosphere: Atmosphere) {
@@ -82,6 +87,7 @@ export function createAtmospherePanel(atmosphere: Atmosphere) {
 
 	const footer = el('footer', panel);
 	const summary = el('p', footer, '', { 'aria-live': 'polite' });
+	const play = el('button', footer, '▶ Scorri', { type: 'button', title: 'Fa scorrere le ore: un giorno in due minuti', 'aria-pressed': 'false' });
 	const reset = el('button', footer, '↺ Predefinito', { type: 'button', title: "Torna alla luce dell'ortofoto" });
 
 	const sync = () => {
@@ -102,15 +108,43 @@ export function createAtmospherePanel(atmosphere: Atmosphere) {
 		summary.textContent = `${name} · ${elevation > 0 ? `sole a ${elevation}°` : "sole sotto l'orizzonte"} · visibilità ${view}`;
 	};
 
-	function change(patch: Partial<AtmosphereSettings>) {
-		atmosphere.set(patch);
+	const save = () => {
 		try {
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(atmosphere.settings));
 		} catch {
 			// navigazione privata o spazio esaurito: le scelte valgono solo per questa visita
 		}
+	};
+	function change(patch: Partial<AtmosphereSettings>) {
+		atmosphere.set(patch);
+		save();
 		sync();
 	}
+
+	// Scorrimento del tempo: va avanti anche a pannello chiuso, il tasto 🌤 lo segnala con un bordo
+	let playing = false;
+	let last = 0;
+	const tick = (now: number) => {
+		if (!playing) return;
+		const dt = Math.min((now - last) / 1000, 0.25); // dopo una pausa (scheda in secondo piano) niente salti
+		last = now;
+		const rate = PLAY_RATE * (atmosphere.sunElevation < -10 ? NIGHT_RATE : 1);
+		atmosphere.set({ minutes: atmosphere.settings.minutes + rate * dt });
+		if (!panel.hidden) sync();
+		requestAnimationFrame(tick);
+	};
+	const setPlaying = (on: boolean) => {
+		if (on === playing) return;
+		playing = on;
+		play.textContent = on ? '⏸ Ferma' : '▶ Scorri';
+		play.setAttribute('aria-pressed', String(on));
+		toggleButton.classList.toggle('playing', on);
+		summary.setAttribute('aria-live', on ? 'off' : 'polite'); // mentre scorre il riepilogo cambia a ogni frame
+		if (on) {
+			last = performance.now();
+			requestAnimationFrame(tick);
+		} else change({ minutes: Math.round(atmosphere.settings.minutes / 5) * 5 }); // di nuovo sui passi del cursore
+	};
 
 	const toggle = (open = panel.hidden) => {
 		if (open) sync();
@@ -122,7 +156,9 @@ export function createAtmospherePanel(atmosphere: Atmosphere) {
 
 	toggleButton.addEventListener('click', () => toggle());
 	close.addEventListener('click', () => toggle(false));
+	play.addEventListener('click', () => setPlaying(!playing));
 	reset.addEventListener('click', () => {
+		setPlaying(false);
 		change({ ...DEFAULT_SETTINGS });
 		localStorage.removeItem(STORAGE_KEY);
 	});

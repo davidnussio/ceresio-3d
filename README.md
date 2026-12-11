@@ -131,7 +131,8 @@ Dati © swisstopo.
   l'esposizione si alza come fa l'occhio. Il meteo (sereno, variabile, coperto, pioggia, nebbia) regola nuvole,
   luce diretta, grigio del cielo e altezza della foschia; la nebbia è foschia fitta che resta nel fondovalle, la
   pioggia (`src/rain.ts`) sono scie in un riquadro di 40 m che segue la camera. Foschia e nuvole hanno un cursore
-  proprio. Le scelte restano in `localStorage`; «Predefinito» torna alle 11:35 di aprile, la luce dell'ortofoto.
+  proprio. «▶ Scorri» fa passare le ore da sole, un giorno in due minuti (la notte fonda quattro volte più in
+  fretta), anche a pannello chiuso: il tasto 🌤 resta bordato finché il tempo scorre. Le scelte restano in `localStorage`; «Predefinito» torna alle 11:35 di aprile, la luce dell'ortofoto.
   Le ombre già presenti nella foto restano dove sono: a un'altra ora quelle calcolate cadono altrove.
 - **Cielo, luce ambiente e foschia**: il cielo è lo `Sky` di three.js con le nuvole. Da una sua copia senza disco
   solare si ricavano la mappa ambiente (luce diffusa e riflessi nei vetri) e il colore dell'orizzonte, a cui tende
