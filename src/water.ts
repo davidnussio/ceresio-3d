@@ -13,8 +13,11 @@ import { Water } from 'three/examples/jsm/objects/Water.js';
 import type { GeoFrame } from './geo';
 
 /** Normal map ripetibile: somma di onde con vettori d'onda interi sul toro. */
-function makeWaterNormals(size = 512): DataTexture {
-	const waves: { kx: number; ky: number; a: number; p: number }[] = [];
+function makeWaterNormals(): DataTexture {
+	const size = 512;
+	// Ogni fase ha solo "size" valori distinti, perché kx e ky sono interi.
+	// Tabella per onda: ~24 mila coseni invece di 12,6 milioni a 512².
+	const waves: { kx: number; ky: number; values: Float64Array }[] = [];
 	let seed = 7;
 	const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
 	for (let i = 0; i < 48; i++) {
@@ -23,7 +26,10 @@ function makeWaterNormals(size = 512): DataTexture {
 		const kx = Math.round(Math.cos(ang) * k);
 		const ky = Math.round(Math.sin(ang) * k);
 		if (!kx && !ky) continue;
-		waves.push({ kx, ky, a: 1 / Math.pow(Math.hypot(kx, ky), 1.3), p: rnd() * Math.PI * 2 });
+		const a = 1 / Math.pow(Math.hypot(kx, ky), 1.3);
+		const p = rnd() * Math.PI * 2;
+		const values = Float64Array.from({ length: size }, (_, j) => Math.cos((j / size) * Math.PI * 2 + p) * a);
+		waves.push({ kx, ky, values });
 	}
 	const data = new Uint8Array(size * size * 4);
 	const strength = 2.2;
@@ -32,7 +38,7 @@ function makeWaterNormals(size = 512): DataTexture {
 			let dx = 0;
 			let dy = 0;
 			for (const w of waves) {
-				const c = Math.cos(((w.kx * x + w.ky * y) / size) * Math.PI * 2 + w.p) * w.a;
+				const c = w.values[(w.kx * x + w.ky * y) & (size - 1)]; // size è una potenza di due
 				dx += c * w.kx;
 				dy += c * w.ky;
 			}
@@ -141,14 +147,22 @@ export function createLake(
 					vec3 albedo = mix( deep * getShadowMask(), reflectionSample + specularLight, reflectance );`,
 	);
 
+	// A vista ferma le onde continuano a muoversi nello shader. Solo l'immagine
+	// riflessa (nuvole e dati in arrivo) può essere riutilizzata per qualche frame.
+	let elapsed = Infinity;
 	if (wrapReflection) {
 		const renderReflection = water.onBeforeRender.bind(water);
-		water.onBeforeRender = (...args) => wrapReflection(() => renderReflection(...args));
+		water.onBeforeRender = (...args) => {
+			if (elapsed < 1 / 12) return;
+			elapsed = 0;
+			wrapReflection(() => renderReflection(...args));
+		};
 	}
 
 	return {
 		mesh: water,
-		update(dt: number) {
+		update(dt: number, changed: boolean) {
+			elapsed = changed ? Infinity : elapsed + dt;
 			u.time.value += dt * 0.6;
 		},
 	};

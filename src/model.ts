@@ -8,11 +8,14 @@ import {
 	Group,
 	type Material,
 	MathUtils,
+	Matrix4,
 	Mesh,
 	MeshBasicMaterial,
 	type Object3D,
 	type PerspectiveCamera,
 	RingGeometry,
+	SkinnedMesh,
+	Sphere,
 	type Texture,
 	Vector3,
 } from 'three';
@@ -55,6 +58,8 @@ export class UserModel {
 	private root: Object3D | null = null;
 	private mixer: AnimationMixer | null = null;
 	private clips: AnimationClip[] = [];
+	private meshes: Mesh[] = [];
+	private bounds: (() => void)[] = [];
 	private action: AnimationAction | null = null;
 	private clipIndex = 0;
 	private height = 0;
@@ -88,6 +93,7 @@ export class UserModel {
 		private collider: BuildingCollider,
 		private lit: Lit,
 		private onMessage: (text: string) => void,
+		private invalidate: () => void,
 	) {
 		for (const part of [this.ring, this.arrow, this.shaft]) {
 			part.renderOrder = 999;
@@ -139,6 +145,11 @@ export class UserModel {
 		});
 	}
 
+	/** Le mesh che possono cambiare forma anche a camera ferma. */
+	get animatedMeshes() {
+		return this.mixer ? this.meshes : null;
+	}
+
 	get loaded() {
 		return this.root !== null;
 	}
@@ -168,8 +179,12 @@ export class UserModel {
 				for (const m of [mesh.material].flat()) materials.add(m);
 				if (!mesh.isMesh) return;
 				mesh.castShadow = mesh.receiveShadow = true;
-				// con le ossa in movimento il volume della posa di riposo non vale più
-				if ('isSkinnedMesh' in mesh) mesh.frustumCulled = false;
+				this.meshes.push(mesh);
+				if (mesh instanceof SkinnedMesh) {
+					// Con morph target anche la geometria di partenza cambia.
+					if (mesh.geometry.morphAttributes.position) mesh.frustumCulled = false;
+					else this.bounds.push(skinBounds(mesh));
+				}
 			});
 			// stessa luce, ombre a cascata e foschia di terreno ed edifici
 			for (const m of materials) this.lit(m, 'modello');
@@ -184,6 +199,7 @@ export class UserModel {
 
 			this.root = root;
 			this.body.add(root);
+			this.invalidate();
 			this.clips = gltf.animations;
 			if (this.clips.length) {
 				this.mixer = new AnimationMixer(root);
@@ -232,6 +248,10 @@ export class UserModel {
 	update(dt: number) {
 		this.mixer?.update(dt);
 		if (this.aiming) this.track();
+		if (this.mixer || this.bounds.length) {
+			this.body.updateMatrixWorld();
+			for (const update of this.bounds) update();
+		}
 		if (!this.marker.visible) return;
 		const held = this.aiming || this.previewing;
 		if (!held && (this.markTime -= dt) <= 0) {
@@ -282,6 +302,7 @@ export class UserModel {
 		}
 		const p = this.point;
 		const cam = this.camera.position;
+		this.invalidate();
 		this.body.position.set(p.x, p.y + this.lift, p.z);
 		// il davanti di un modello glTF è +Z
 		this.body.rotation.y = Math.atan2(cam.x - p.x, cam.z - p.z);
@@ -375,6 +396,8 @@ export class UserModel {
 	}
 
 	private clear() {
+		this.meshes = [];
+		this.bounds = [];
 		if (!this.root) return;
 		this.mixer?.stopAllAction();
 		this.mixer?.uncacheRoot(this.root);
@@ -383,6 +406,38 @@ export class UserModel {
 		this.root = this.mixer = this.action = null;
 		this.clips = [];
 	}
+}
+
+/**
+ * Un box per osso, calcolato una volta sui vertici che influenza. L'unione
+ * dei box trasformati contiene anche i vertici interpolati fra più ossa.
+ * Per scartare la mesh fuori vista, anche nei passaggi delle ombre, a ogni
+ * frame bastano gli otto angoli per osso anziché tutti i vertici.
+ */
+function skinBounds(mesh: SkinnedMesh) {
+	const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+	const { bones, boneInverses } = mesh.skeleton;
+	const boxes = bones.map(() => new Box3());
+	const p = new Vector3();
+	for (let i = 0; i < position.count; i++) {
+		p.fromBufferAttribute(position, i).applyMatrix4(mesh.bindMatrix);
+		for (let k = 0; k < 4; k++) {
+			if (skinWeight.getComponent(i, k) > 0) boxes[skinIndex.getComponent(i, k)].expandByPoint(p);
+		}
+	}
+	const matrix = new Matrix4();
+	const tmp = new Box3();
+	const box = new Box3();
+	const sphere = (mesh.boundingSphere = new Sphere());
+	return () => {
+		box.makeEmpty();
+		for (let j = 0; j < bones.length; j++) {
+			if (boxes[j].isEmpty()) continue;
+			matrix.multiplyMatrices(mesh.bindMatrixInverse, bones[j].matrixWorld).multiply(boneInverses[j]);
+			box.union(tmp.copy(boxes[j]).applyMatrix4(matrix));
+		}
+		box.getBoundingSphere(sphere);
+	};
 }
 
 /**
@@ -404,6 +459,7 @@ function dispose(root: Object3D) {
 	root.traverse((o) => {
 		const mesh = o as Mesh;
 		mesh.geometry?.dispose();
+		if (mesh instanceof SkinnedMesh) mesh.skeleton.dispose();
 		if (!mesh.material) return;
 		for (const m of [mesh.material].flat()) {
 			for (const value of Object.values(m)) {

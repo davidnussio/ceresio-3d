@@ -115,8 +115,10 @@ export class Facades {
 
 	/** Prepara gli elementi dei tile vicini (uno per frame), mostra quelli a portata e libera i lontani. */
 	update(cameraPos: Vector3) {
-		this.group.visible = this.enabled && this.tiles.group.visible;
-		if (!this.parts || !this.group.visible) return;
+		const visible = this.enabled && this.tiles.group.visible;
+		let changed = visible !== this.group.visible;
+		this.group.visible = visible;
+		if (!this.parts || !visible) return changed;
 		let next: Object3D | undefined;
 		let nextD = Math.min(BUILD_WITHIN, this.range + 40);
 		for (const scene of this.tiles.group.children) {
@@ -140,11 +142,15 @@ export class Facades {
 			const usable = lod.level === 0 && scene.visible;
 			for (const chunk of tile.chunks) {
 				const cd = chunk.sphere.center.distanceTo(cameraPos) - chunk.sphere.radius;
-				for (const { mesh, reach } of chunk.meshes)
-					mesh.visible = usable && cd < this.range * reach + (mesh.visible ? HYSTERESIS : -HYSTERESIS);
+				for (const { mesh, reach } of chunk.meshes) {
+					const show = usable && cd < this.range * reach + (mesh.visible ? HYSTERESIS : -HYSTERESIS);
+					if (mesh.castShadow && mesh.visible !== show) changed = true;
+					mesh.visible = show;
+				}
 			}
 		}
 		if (next) this.build(next);
+		return changed;
 	}
 
 	private drop(scene: Object3D) {

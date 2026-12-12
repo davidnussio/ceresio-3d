@@ -350,7 +350,9 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 					vec3 tq = vObj * vec3( 2.3, 4.2, 2.3 ) + vColor.z * 7.0; // l'albero è più alto che largo: il rumore va compensato
 					vec3 tw = normalize( vObj - vec3( 0.0, 0.62, 0.0 ) );
 					tw *= tw;
-					coarse = vec3( texture2D( uNoise, tq.yz ).r, texture2D( uNoise, tq.zx ).r, texture2D( uNoise, tq.xy ).r );
+					// Sul tronco uno dei tre campioni segue le striature della corteccia.
+					vec2 barkUV = vObj.xz * 17.0 + vObj.y * vec2( 0.35, 0.18 );
+					coarse = vec3( texture2D( uNoise, tq.yz ).r, texture2D( uNoise, mix( tq.zx, barkUV, vBark ) ).r, texture2D( uNoise, tq.xy ).r );
 					fine = vec3( texture2D( uNoise, tq.yz * 5.7 ).r, texture2D( uNoise, tq.zx * 5.7 ).r, texture2D( uNoise, tq.xy * 5.7 ).r );
 					// vColor = (posizione nell'ortofoto d'insieme, numero casuale dell'albero)
 					vec3 photo = texture2D( uOverview, vColor.xy, 1.2 ).rgb;
@@ -367,11 +369,13 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 					float depth = smoothstep( 0.12, 0.46, length( ( vObj - vec3( 0.0, 0.62, 0.0 ) ) * vec3( 1.0, 1.15, 1.0 ) ) );
 					leaf *= mix( 1.0, leafTone, 0.6 ) * ( 0.45 + 1.0 * clump ) * mix( 0.5, 1.0, smoothstep( 0.25, 0.9, vObj.y ) ) * mix( 0.6, 1.0, depth ) * ( 0.8 + 0.3 * vColor.z );
 					float trunk = step( 0.5, vBark );
-					diffuseColor.rgb = mix( leaf, vec3( 0.07, 0.05, 0.035 ), trunk );
+					vec3 bark = vec3( 0.09, 0.059, 0.037 ) * ( 0.52 + coarse.y );
+					bark *= mix( 0.4, 1.0, smoothstep( 0.0, 0.13, vObj.y ) );
+					diffuseColor.rgb = mix( leaf, bark, trunk );
 				#endif`,
 			)
 			// le foglie lasciano passare luce: il lato in ombra della chioma non è mai nero
-			.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * 0.2;')
+			.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * ( 0.18 * ( 1.0 - vBark ) );')
 			.replace(
 				'#include <normal_fragment_maps>',
 				/* glsl */ `#include <normal_fragment_maps>
@@ -380,7 +384,7 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 				#ifdef DOUBLE_SIDED
 					normal *= faceDirection;
 				#endif
-				normal = normalize( normal + ( fine - 0.5 ) * 1.5 + ( coarse - 0.5 ) * 0.8 );`,
+				normal = normalize( normal + ( ( fine - 0.5 ) * 1.5 + ( coarse - 0.5 ) * 0.8 ) * ( 1.0 - 0.8 * vBark ) );`,
 			);
 	});
 
@@ -496,8 +500,10 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 	const each = (fn: (t: TileTrees) => void) => loaded.forEach(fn);
 
 	// l'albero di Blender prende il posto del livello più vicino, anche nei tile già arrivati
+	let changed = false;
 	loadTree().then(
 		(tree) => {
+			changed = true;
 			geometries[0].dispose();
 			geometries[0] = tree;
 			each((t) => (t.meshes[0].geometry = tree));
@@ -525,10 +531,14 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 						}
 				}
 				if (level !== t.level) {
+					changed = true;
 					t.meshes.forEach((mesh, l) => (mesh.visible = l === level));
 					t.level = level;
 				}
 			});
+			const refresh = changed;
+			changed = false;
+			return refresh;
 		},
 		/** Per la durata di `fn` nasconde gli alberi più lontani di `radius` da `from` (riflesso del lago). */
 		withNearbyOnly(from: Vector3, radius: number, fn: () => void) {

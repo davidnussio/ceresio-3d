@@ -118,6 +118,10 @@ async function main() {
 	scene.add(buildings.group, facades.group);
 	const trees = createTrees(frame, camera, renderer, lit, ortho);
 	scene.add(trees.tiles.group, trees.group);
+	for (const group of [buildings.group, trees.group, facades.group]) {
+		group.addEventListener('childadded', atmosphere.invalidate);
+		group.addEventListener('childremoved', atmosphere.invalidate);
+	}
 
 	// Lago (se la città ne ha uno): nel riflesso solo gli edifici e gli alberi vicini alla camera
 	const lake =
@@ -154,9 +158,15 @@ async function main() {
 		new WebGLRenderTarget(innerWidth, innerHeight, { type: hdr ? HalfFloatType : UnsignedByteType, samples: 4 }),
 	);
 	composer.addPass(new RenderPass(scene, camera));
-	composer.addPass(new UnrealBloomPass(new Vector2(innerWidth, innerHeight), 0.1, 0.4, 1.4));
+	// Solo l'alone è sfocato: calcolarlo a risoluzione CSS anche sui display Retina.
+	const bloom = hdr ? new UnrealBloomPass(new Vector2(innerWidth, innerHeight), 0.1, 0.4, 1.4) : null;
+	if (bloom) composer.addPass(bloom);
 	composer.addPass(new OutputPass());
-	composer.setSize(innerWidth, innerHeight);
+	const resizeComposer = () => {
+		composer.setSize(innerWidth, innerHeight);
+		bloom?.setSize(innerWidth, innerHeight);
+	};
+	resizeComposer();
 
 	const collider = new BuildingCollider(buildings);
 	const controls = new NavigatorControls(camera, renderer.domElement, frame);
@@ -223,7 +233,7 @@ async function main() {
 	scene.add(tour.group);
 
 	// Modello dell'utente: un file .glb trascinato sulla pagina o scelto con O
-	const model = new UserModel(camera, frame, collider, lit, flash);
+	const model = new UserModel(camera, frame, collider, lit, flash, atmosphere.invalidate);
 	scene.add(model.group);
 
 	const go = (code: string) => {
@@ -330,6 +340,7 @@ async function main() {
 		if (PLACES[e.code]) go(e.code);
 		if (e.code === 'KeyB') {
 			buildings.group.visible = !buildings.group.visible;
+			atmosphere.invalidate();
 			flash(buildings.group.visible ? 'Edifici visibili' : 'Edifici nascosti');
 		}
 		if (e.code === 'KeyN') {
@@ -357,7 +368,7 @@ async function main() {
 		camera.aspect = innerWidth / innerHeight;
 		camera.updateProjectionMatrix();
 		renderer.setSize(innerWidth, innerHeight);
-		composer.setSize(innerWidth, innerHeight);
+		resizeComposer();
 		atmosphere.resize();
 		buildings.setResolutionFromRenderer(camera, renderer);
 		trees.resize();
@@ -390,13 +401,14 @@ async function main() {
 			atmosphere.resize();
 		}
 		model.update(dt);
-		lake?.update(dt);
-		terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt);
-		atmosphere.update(dt);
+		camera.updateMatrixWorld();
+		if (terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt)) atmosphere.invalidate();
 		buildings.update();
-		buildingLod.update(camera.position, dt);
-		facades.update(camera.position);
-		trees.update();
+		if (buildingLod.update(camera.position, dt)) atmosphere.invalidate();
+		if (facades.update(camera.position)) atmosphere.invalidate();
+		if (trees.update()) atmosphere.invalidate();
+		const changed = atmosphere.update(dt, model.animatedMeshes);
+		lake?.update(dt, changed);
 		const here = frame.toLV95(camera.position.x, camera.position.z);
 		camera.getWorldDirection(view);
 		ortho.update(dt, here.e, here.n, view.x, -view.z, height);

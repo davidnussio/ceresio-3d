@@ -5,6 +5,7 @@ import {
 	type IUniform,
 	type Material,
 	MathUtils,
+	Matrix4,
 	Mesh,
 	MeshBasicMaterial,
 	PCFShadowMap,
@@ -334,11 +335,14 @@ export function createAtmosphere(
 		lightMargin: 1800,
 	});
 	csm.fade = true;
-	// le due cascate lontane si ridisegnano a turno: coprono chilometri e cambiano poco
-	csm.lights[2].shadow.autoUpdate = false;
-	csm.lights[3].shadow.autoUpdate = false;
+	for (const light of csm.lights) light.shadow.autoUpdate = false;
+	const lastView = new Matrix4();
+	let dirty = true;
+	let reset = true;
+	const invalidate = () => { dirty = true; };
 
 	const refresh = () => {
+		reset = true;
 		csm.updateFrustums();
 		for (const light of csm.lights) {
 			const cam = light.shadow.camera;
@@ -351,6 +355,7 @@ export function createAtmosphere(
 
 	const lit: Lit = (material, key, patch) => {
 		csm.setupMaterial(material);
+		material.addEventListener('dispose', () => csm.shaders.delete(material));
 		const base = material.onBeforeCompile;
 		material.onBeforeCompile = (shader, r) => {
 			base.call(material, shader, r);
@@ -377,6 +382,7 @@ export function createAtmosphere(
 
 	/** Subito a ogni modifica: direzione e colore della luce, cielo, foschia. La luce ambiente segue con `refreshEnv`. */
 	const apply = () => {
+		reset = true;
 		const weather: Weather = WEATHER[settings.weather];
 		const elevation = sunDirection(settings.minutes, settings.month, trueSun);
 		// tra il tramonto e la luna c'è un intervallo senza luce diretta: lì le ombre cambiano lato senza che si veda
@@ -458,6 +464,8 @@ export function createAtmosphere(
 	refreshEnv();
 
 	let frame = 0;
+	const pending = csm.lights.map(() => false);
+	const hadCaster = csm.lights.map(() => false);
 	return {
 		/** Direzione della luce (sole o luna): cambia sul posto. */
 		sun,
@@ -480,16 +488,36 @@ export function createAtmosphere(
 			uniforms.sunDirection.value = sun;
 			Object.assign(uniforms, fogUniforms);
 		},
-		/** Da chiamare a ogni frame, dopo aver mosso la camera. */
-		update(dt: number) {
+		/** Forza un aggiornamento dopo una modifica di geometria o visibilità. */
+		invalidate,
+		update(dt: number, animated: readonly Mesh[] | null = null) {
 			if (envDirty && performance.now() - envTime > ENV_INTERVAL) refreshEnv();
 			sky.material.uniforms.time.value += dt;
 			rain.update(dt);
-			camera.updateMatrixWorld();
-			csm.update();
+			const moved = !lastView.equals(camera.matrixWorld);
+			const changed = moved || dirty || reset;
+			if (moved || reset) {
+				lastView.copy(camera.matrixWorld);
+				csm.update();
+			}
+			// In movimento le due cascate lontane si alternano. Dopo l'ultima variazione
+			// si completa anche il loro aggiornamento prima di riusare tutte le mappe.
 			frame++;
-			csm.lights[2].shadow.needsUpdate = frame < 4 || frame % 2 === 0;
-			csm.lights[3].shadow.needsUpdate = frame < 4 || frame % 4 === 1;
+			for (let i = 0; i < csm.lights.length; i++) {
+				const shadow = csm.lights[i].shadow;
+				const frustum = shadow.getFrustum();
+				// Se il modello è uscito dal volume, va cancellata anche la vecchia ombra.
+				const casts = animated?.some((m) => !m.frustumCulled || m.intersectsFrustum(frustum)) ?? false;
+				if (changed || casts || hadCaster[i]) pending[i] = true;
+				hadCaster[i] = casts;
+				const due = i < 2 || (i === 2 ? frame % 2 === 0 : frame % 4 === 1);
+				if (pending[i] && (reset || due)) {
+					shadow.needsUpdate = true;
+					pending[i] = false;
+				}
+			}
+			reset = dirty = false;
+			return changed || animated !== null;
 		},
 		/** Dopo un cambio di dimensioni o di proiezione della camera. */
 		resize: refresh,

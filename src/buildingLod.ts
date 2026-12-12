@@ -189,7 +189,7 @@ if ( vInfo.w > 0.5 ) {
 	vec2 cell = vec2( dot( vWp.xz, normalize( vAlong ) ) / ${FACADE.cellW.toFixed(2)} + id * 17.0, y / ${FACADE.cellH.toFixed(2)} );
 	vec2 ci = floor( cell );
 	vec2 f = cell - ci;
-	vec2 aa = fwidth( cell );
+	vec2 aa = max( fwidth( cell ), vec2( 1e-5 ) );
 	float detail = 1.0 - smoothstep( 0.04, 0.17, max( aa.x, aa.y ) );
 	// solo piani interi sotto la gronda
 	float storey = step( 0.0, ci.y ) * step( ( ci.y + 1.0 ) * ${FACADE.cellH.toFixed(2)}, H - ${FACADE.eave.toFixed(2)} );
@@ -205,9 +205,21 @@ if ( vInfo.w > 0.5 ) {
 	float wh = bCell( ci, k );
 	float shutter = shop || door ? 0.0 : step( wh, ${FACADE.closed.toFixed(2)} ); // persiane chiuse
 	vec3 shutterColor = mix( vec3( 0.045, 0.10, 0.06 ), vec3( 0.13, 0.075, 0.045 ), step( 2.0, mod( k + 0.5, 4.0 ) ) );
-	shutterColor *= mix( 1.0, 0.75 + 0.5 * step( 0.5, fract( f.y * 14.0 ) ), 1.0 - smoothstep( 0.1, 0.3, aa.y * 14.0 ) ); // lamelle
-	vec3 glass = mix( vec3( 0.20, 0.24, 0.28 ), vec3( 0.42, 0.42, 0.40 ), step( 0.78, wh ) ); // qualche tenda chiara
-	float glazing = opening * ( 1.0 - shutter );
+	vec2 pane = ( f - lo ) / ( hi - lo );
+	float slats = 0.5 + 0.5 * sin( ( pane.y - 0.5 ) * 13.0 * 2.0 * PI );
+	shutterColor *= mix( 1.0, 0.72 + 0.56 * slats, 1.0 - smoothstep( 0.1, 0.35, aa.y * 26.0 ) );
+	// Vetro più chiaro verso l'alto, spallette in ombra e tende a diverse altezze.
+	// Il montante riprende i 6 cm del modello vicino, con bordo filtrato in pixel.
+	float sky = smoothstep( 0.05, 0.95, pane.y );
+	vec3 glass = mix( vec3( 0.09, 0.13, 0.16 ), vec3( 0.23, 0.31, 0.39 ), sky );
+	float curtain = shop ? 0.0 : step( 0.68, wh ) * smoothstep( 0.0, 0.06 + aa.y, pane.y - ( 1.0 - wh ) * 2.4 );
+	glass = mix( glass, vec3( 0.49, 0.44, 0.37 ), curtain );
+	float reveal = min( min( pane.x, 1.0 - pane.x ), 1.0 - pane.y );
+	glass *= mix( 0.48, 1.0, smoothstep( 0.0, 0.14, reveal ) );
+	float bar = 1.0 - smoothstep( 0.011 - aa.x, 0.011 + aa.x, abs( f.x - 0.5 ) );
+	bar *= 1.0 - smoothstep( 0.015, 0.045, aa.x );
+	glass = mix( glass, vec3( 0.78, 0.77, 0.72 ), bar );
+	float glazing = opening * ( 1.0 - shutter ) * ( 1.0 - bar ) * ( 1.0 - 0.65 * curtain );
 
 	vec3 c = mix( wall, wall * 1.1 + 0.035, surround );
 	c = mix( c, mix( glass, shutterColor, shutter ), opening );
@@ -555,6 +567,7 @@ gl_Position = projectionMatrix * mvPosition;`,
 
 	/** Sceglie il livello di ogni tile in base alla distanza dalla camera. */
 	update(cameraPos: Vector3, dt = 1 / 60) {
+		let changed = false;
 		const queue = this.queue;
 		queue.length = 0;
 		let toTint: TileLod | undefined;
@@ -586,6 +599,7 @@ gl_Position = projectionMatrix * mvPosition;`,
 			// se il livello voluto non è pronto, usa il più vicino già costruito
 			let show = want;
 			while (show > 0 && !t.meshes[show]) show--;
+			if (show !== t.level) changed = true;
 			t.level = show;
 			t.meshes.forEach((m, l) => m && (m.visible = !hide && l === show));
 			if (t.slab) t.slab.visible = !hide && show === 0 && this.wallTint.value > 0;
@@ -602,7 +616,7 @@ gl_Position = projectionMatrix * mvPosition;`,
 
 		if (toTint && !this.tinting) void this.tint(toTint);
 
-		if (!this.ready || !queue.length) return;
+		if (!this.ready || !queue.length) return changed;
 		// prima i tile più vicini
 		queue.sort((x, y) => (x.scene.userData.sphere as Sphere).center.distanceToSquared(cameraPos) -
 			(y.scene.userData.sphere as Sphere).center.distanceToSquared(cameraPos));
@@ -615,5 +629,6 @@ gl_Position = projectionMatrix * mvPosition;`,
 			this.stats.built++;
 		}
 		this.stats.ms += performance.now() - start;
+		return changed;
 	}
 }

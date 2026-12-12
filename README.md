@@ -185,7 +185,8 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
 - Il lago (solo dove la città ne ha uno, `lakeLevel` in `src/cities.ts`) è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
   rive partono da circa 271.2 m, quindi il terreno nasconde l'acqua da solo senza maschera. La griglia
   segue la curvatura terrestre e le increspature si attenuano con la distanza per evitare ripetizioni.
-  Nel riflesso entrano solo gli edifici entro 600 m dalla camera: sono la parte più costosa da ridisegnare.
+  Nel riflesso entrano gli edifici entro 600 m e gli alberi entro 500 m. A vista ferma e scena stabile,
+  il lago riutilizza il riflesso per circa 1/12 di secondo. Le onde continuano a muoversi a ogni frame.
 
 Dati © swisstopo.
 
@@ -193,7 +194,9 @@ Dati © swisstopo.
 
 - **Sole e ombre** (`src/atmosphere.ts`): il sole sta a sud-est, dove stava durante il volo dell'ortofoto, così le
   ombre calcolate cadono dalla stessa parte di quelle già presenti nella foto. Le ombre usano quattro cascate
-  (70 m, 280 m, 1.1 km e 5.2 km dalla camera); le due più lontane si ridisegnano a turno.
+  (70 m, 280 m, 1.1 km e 5.2 km dalla camera). In movimento le due più lontane si ridisegnano a turno.
+  A vista ferma le mappe restano in memoria e si aggiornano quando cambiano luce, geometria o visibilità.
+  Per i modelli animati si aggiornano le cascate in cui possono proiettare un’ombra.
 - **Luce e meteo** (`src/atmospherePanel.ts`, tasto L): ora del giorno e mese spostano il sole sul suo percorso
   vero a 46° nord; verso l'orizzonte la luce si arrossa e cala, di notte resta una luna fissa a sud-sud-ovest e
   l'esposizione si alza come fa l'occhio. Il meteo (sereno, variabile, coperto, pioggia, nebbia) regola nuvole,
@@ -215,7 +218,8 @@ Dati © swisstopo.
   una certa altezza dal suolo. Terreno, tetti e alberi leggono la stessa ortofoto per coordinata LV95.
 - **Edifici** (`src/buildingLod.ts`): i tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto
   per edificio e una griglia di finestre generata nello shader, con vetri che riflettono il cielo, persiane e
-  vetrine al piano terra; da lontano la griglia sfuma nel colore medio della facciata.
+  vetrine al piano terra. I vetri hanno montanti, bordi in ombra e tende ad altezze diverse. Le 13 lamelle
+  delle persiane sfumano con la distanza, poi la griglia lascia spazio al colore medio della facciata.
 - **Facciate da vicino** (`src/facade.ts`): sugli edifici vicini alla camera le finestre dipinte prendono spessore.
   Cornice in pietra con davanzale e serramento, persiane aperte ai lati o chiuse nell'apertura, porte-finestre e
   balconi con soletta, mensole e ringhiera sono modelli fatti in Blender (vedi «Modelli fatti in Blender»),
@@ -252,9 +256,10 @@ Dati © swisstopo.
   foglie (quadrati con una texture ritagliata, generata all'avvio) che rompono il profilo; il bordo resta morbido
   grazie all'MSAA. Si vedono fino a 2.2 km. Entro 130 m l'albero è quello modellato in Blender: tronco un po'
   storto con quattro rami, sei masse di fogliame e 110 ciuffi (836 triangoli); se il file non arriva restano
-  gli alberi generati.
+  gli alberi generati. Il tronco ha striature verticali e si scurisce verso il terreno.
 - **Resa finale**: la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui riflessi del sole e
-  tone mapping ACES. Il buffer di profondità è quello standard (piano vicino a 30 cm): quello logaritmico
+  tone mapping ACES. L’alone usa la risoluzione CSS anche su schermi ad alta densità e si disattiva
+  quando manca il supporto HDR. Il buffer di profondità è quello standard (piano vicino a 30 cm): quello logaritmico
   impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo il fondale del lago, che sta 25 cm
   sotto l'acqua, nel modello è abbassato di 40 m.
 
@@ -311,6 +316,25 @@ Riceve luce, ombre e foschia come terreno ed edifici e proietta la sua ombra. Se
 animazioni parte la prima; `K` passa alla successiva. Sono letti anche i file compressi con Draco o meshopt;
 non le texture KTX2 e non i `.gltf` con file esterni. Il codice è in `src/model.ts`; il decoder meshopt
 arriva solo al primo modello, non all'avvio.
+
+### Personaggio in abito con braccia indipendenti
+
+Carica `models/man-in-suit-braccia.glb` con `O`. Parte **Respira**. Con `K` passi a **Cammina**,
+**Balla**, **Saluta**, **Canta** e **CantaBalla**. Nel saluto si alza la mano destra.
+La giacca e le due braccia sono tre mesh distinte sullo stesso scheletro. Ogni mano segue il proprio
+avambraccio. Le dita hanno una posa fissa.
+
+Il file modificabile è `models/man-in-suit-braccia.blend`. Per rigenerare entrambi i file dall’originale
+con Blender 5.3 esegui dalla radice del progetto
+
+```bash
+blender -b --factory-startup --disable-autoexec models/man-in-suit-animato.blend --python-exit-code 1 -P scripts/blender/braccia.py
+```
+
+Lo script usa le misure e le azioni di questo specifico personaggio. Ricostruisce le parti fuse,
+mantiene il controllo dei piedi e salva il file Blender prima di ottimizzare il GLB per il browser.
+Il GLB usa meshopt e WebP, con colore a 4096 px, normali a 2048 px e occlusione, rugosità e
+metallicità a 1024 px. I file nella cartella `models` restano locali e vengono caricati su richiesta.
 
 ## Animare una persona
 

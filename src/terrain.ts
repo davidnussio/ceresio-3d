@@ -382,6 +382,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 			const cam = camera.position;
 			// La vista d'insieme ha 2 m/px: l'ortofoto del km² serve finché un suo pixel ne copre più di uno a schermo.
 			const mapRange = (1000 / ortho.overviewPxPerKm) * k * pixelRatio;
+			let changed = false;
 			queue.length = 0;
 			for (const ch of chunks) {
 				closest.copy(cam).clamp(ch.box.min, ch.box.max);
@@ -426,6 +427,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 					else if (ch.meshes[ch.want + o]) level = ch.want + o;
 				}
 				if (level !== ch.level) {
+					changed = true;
 					const old = ch.meshes[ch.level];
 					if (old) old.visible = false;
 					ch.meshes[level]!.visible = true;
@@ -437,6 +439,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 					else if ((ch.idle[l] += dt) > KEEP_SECONDS) dropLevel(ch, l);
 				}
 			}
+			return changed;
 		},
 		get levels() {
 			return chunks.map((c) => c.level);
