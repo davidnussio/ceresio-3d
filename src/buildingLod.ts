@@ -42,7 +42,45 @@ const GROUND_BIAS = 0.6; // m: di quanto la lastra a terra viene avvicinata alla
 const TINT_WITHIN = 700; // m: entro questa distanza si allinea l'ortofoto ai tetti e si cerca il colore dei muri
 const ROOF_UP = 0.3; // una faccia è "tetto" se la normale punta in alto più di così
 
-interface TileLod {
+/**
+ * Griglia delle finestre dipinte sui muri, e regole che decidono che cosa c'è in ogni cella. Le usano
+ * lo shader qui sotto e src/facade.ts, che sulle stesse celle posa cornici, persiane e balconi veri:
+ * le due parti devono arrivare alle stesse risposte, quindi le regole usano solo numeri interi
+ * (il numero dell'edificio `k`, da 0 a 4095, e riga e colonna della cella), esatti anche a 32 bit.
+ */
+export const FACADE = {
+	cellW: 2.8, // m
+	cellH: 3.05, // m: un piano
+	/** Apertura della finestra, in frazioni della cella. */
+	lo: [0.29, 0.3],
+	hi: [0.71, 0.8],
+	/** Da dove parte, in altezza, la porta-finestra di un balcone. */
+	doorLo: 0.03,
+	/** Sotto la gronda resta almeno questo, in metri, sopra l'ultimo piano con finestre. */
+	eave: 0.4,
+	/** Quota di persiane (o tapparelle) chiuse. */
+	closed: 0.24,
+} as const;
+
+/** Numero casuale tra 0 e 1 di una cella della facciata: lo stesso di `bCell` nello shader. */
+export function cellHash(cx: number, cy: number, k: number) {
+	let h = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(k, 83492791)) >>> 0;
+	h ^= h >>> 13;
+	h = Math.imul(h, 1540483477) >>> 0;
+	h ^= h >>> 15;
+	return (h & 65535) / 65536;
+}
+/** Vetrina al piano terra: tre edifici su sette, se alti almeno tre piani. */
+export const isShop = (cy: number, k: number, height: number) => cy === 0 && k % 7 >= 4 && height > 9;
+/** Colore delle persiane dell'edificio, lineare: verde o marrone. */
+export const shutterColor = (k: number): [number, number, number] => (k % 4 >= 2 ? [0.13, 0.075, 0.045] : [0.045, 0.1, 0.06]);
+/** L'edificio ha balconi: due su cinque, se alti almeno due piani. */
+export const hasBalconies = (k: number, height: number) => k % 5 < 2 && height > 7;
+/** La cella è una porta-finestra con balcone: una colonna su tre, dal primo piano in su. */
+export const isBalcony = (cx: number, cy: number, k: number, height: number) =>
+	cy >= 1 && hasBalconies(k, height) && (((cx + k) % 3) + 3) % 3 === 0;
+
+export interface TileLod {
 	scene: Object3D;
 	meshes: (Mesh | null)[]; // uno per livello
 	level: number;
@@ -117,6 +155,14 @@ vec3 bPlaster( float id ) {
 	if ( k > 5.0 ) c = vec3( 0.84, 0.76, 0.52 );
 	return c * c;
 }
+// numero casuale di una cella, da soli interi: src/facade.ts lo ricalcola uguale (cellHash)
+float bCell( vec2 ci, float k ) {
+	uint h = ( uint( int( ci.x ) ) * 73856093u ) ^ ( uint( int( ci.y ) ) * 19349663u ) ^ ( uint( int( k ) ) * 83492791u );
+	h ^= h >> 13;
+	h *= 1540483477u;
+	h ^= h >> 15;
+	return float( h & 65535u ) / 65536.0;
+}
 float bRect( vec2 f, vec2 lo, vec2 hi, vec2 aa ) {
 	vec2 e = smoothstep( lo - aa, lo + aa, f ) * ( 1.0 - smoothstep( hi - aa, hi + aa, f ) );
 	return e.x * e.y;
@@ -129,7 +175,8 @@ if ( vInfo.w > 0.5 ) {
 	diffuseColor.rgb = orthoColor( vLv, 0.5 );
 } else {
 	// arrotondato: l'interpolazione lo sporca di qualche bit e i numeri casuali che ne derivano cambierebbero a ogni pixel
-	float id = floor( vInfo.z * 4096.0 + 0.5 ) / 4096.0;
+	float k = floor( vInfo.z * 4096.0 + 0.5 ); // numero dell'edificio
+	float id = k / 4096.0;
 	float y = vWp.y - vInfo.x; // altezza sopra la base dell'edificio
 	float H = vInfo.y;
 	vec3 wall = bPlaster( id ) * ( 0.9 + 0.2 * bHash( vec2( id, 3.7 ) ) );
@@ -139,23 +186,25 @@ if ( vInfo.w > 0.5 ) {
 	wall *= 0.93 + 0.14 * texture2D( uNoise, vec2( vWp.x + vWp.z, vWp.y ) * 0.21 ).r;
 
 	// coordinate sulla facciata: lungo il muro e in altezza
-	vec2 cell = vec2( dot( vWp.xz, normalize( vAlong ) ) / 2.8 + id * 17.0, y / 3.05 );
+	vec2 cell = vec2( dot( vWp.xz, normalize( vAlong ) ) / ${FACADE.cellW.toFixed(2)} + id * 17.0, y / ${FACADE.cellH.toFixed(2)} );
 	vec2 ci = floor( cell );
 	vec2 f = cell - ci;
 	vec2 aa = fwidth( cell );
 	float detail = 1.0 - smoothstep( 0.04, 0.17, max( aa.x, aa.y ) );
 	// solo piani interi sotto la gronda
-	float storey = step( 0.0, ci.y ) * step( ( ci.y + 1.0 ) * 3.05, H - 0.4 );
+	float storey = step( 0.0, ci.y ) * step( ( ci.y + 1.0 ) * ${FACADE.cellH.toFixed(2)}, H - ${FACADE.eave.toFixed(2)} );
 
-	bool shop = ci.y < 0.5 && fract( id * 7.31 ) > 0.55 && H > 9.0;
-	vec2 lo = shop ? vec2( 0.06, 0.10 ) : vec2( 0.29, 0.30 );
-	vec2 hi = shop ? vec2( 0.94, 0.84 ) : vec2( 0.71, 0.80 );
+	bool shop = ci.y < 0.5 && mod( k + 0.5, 7.0 ) > 4.0 && H > 9.0;
+	// porta-finestra dove src/facade.ts mette un balcone (isBalcony); il mezzo in più tiene lontano il resto dai confini
+	bool door = ci.y > 0.5 && H > 7.0 && mod( k + 0.5, 5.0 ) < 2.0 && mod( ci.x + k + 0.5, 3.0 ) < 1.0;
+	vec2 lo = shop ? vec2( 0.06, 0.10 ) : vec2( ${FACADE.lo[0].toFixed(2)}, door ? ${FACADE.doorLo.toFixed(2)} : ${FACADE.lo[1].toFixed(2)} );
+	vec2 hi = shop ? vec2( 0.94, 0.84 ) : vec2( ${FACADE.hi[0].toFixed(2)}, ${FACADE.hi[1].toFixed(2)} );
 	float opening = bRect( f, lo, hi, aa ) * storey;
 	float surround = bRect( f, lo - vec2( 0.035, 0.03 ), hi + vec2( 0.035, 0.05 ), aa ) * storey;
 
-	float wh = bHash( ci + id * 91.0 );
-	float shutter = shop ? 0.0 : step( wh, 0.24 ); // persiane chiuse
-	vec3 shutterColor = mix( vec3( 0.045, 0.10, 0.06 ), vec3( 0.13, 0.075, 0.045 ), step( 0.5, fract( id * 3.17 ) ) );
+	float wh = bCell( ci, k );
+	float shutter = shop || door ? 0.0 : step( wh, ${FACADE.closed.toFixed(2)} ); // persiane chiuse
+	vec3 shutterColor = mix( vec3( 0.045, 0.10, 0.06 ), vec3( 0.13, 0.075, 0.045 ), step( 2.0, mod( k + 0.5, 4.0 ) ) );
 	shutterColor *= mix( 1.0, 0.75 + 0.5 * step( 0.5, fract( f.y * 14.0 ) ), 1.0 - smoothstep( 0.1, 0.3, aa.y * 14.0 ) ); // lamelle
 	vec3 glass = mix( vec3( 0.20, 0.24, 0.28 ), vec3( 0.42, 0.42, 0.40 ), step( 0.78, wh ) ); // qualche tenda chiara
 	float glazing = opening * ( 1.0 - shutter );

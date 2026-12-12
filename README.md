@@ -176,6 +176,12 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   di 1 m, oltre 2 km di 4 m (circa un pixel a quelle distanze), oltre 7 km il tile è nascosto. Le versioni
   ridotte si costruiscono solo quando servono, con un budget di 5 ms per frame. Dal Monte Brè gli edifici
   passano da 2.5 a 0.37 milioni di triangoli. La collisione usa sempre il mesh completo.
+- 3D Tiles (`src/tiles.ts`): edifici e alberi usano lo stesso `TilesRenderer` preparato, con un solo decoder
+  Draco per tutti e due, i plugin per i glTF con metadati e per la suddivisione implicita di 3D Tiles 1.1, e
+  `UpdateOnChangePlugin`: a camera ferma e senza tile nuovi l'albero dei tile non si attraversa (da circa 1 ms
+  per frame a zero). Il tileset degli edifici è 1.1 solo nel file radice, che rimanda a tileset 1.0: la
+  libreria avvisa per ogni tileset 1.1, qui l'avviso esce solo se il file usa qualcosa che non si sa leggere
+  (un'estensione obbligatoria sconosciuta, più contenuti per tile) e dice che cosa.
 - Il lago (solo dove la città ne ha uno, `lakeLevel` in `src/cities.ts`) è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
   rive partono da circa 271.2 m, quindi il terreno nasconde l'acqua da solo senza maschera. La griglia
   segue la curvatura terrestre e le increspature si attenuano con la distanza per evitare ripetizioni.
@@ -210,6 +216,17 @@ Dati © swisstopo.
 - **Edifici** (`src/buildingLod.ts`): i tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto
   per edificio e una griglia di finestre generata nello shader, con vetri che riflettono il cielo, persiane e
   vetrine al piano terra; da lontano la griglia sfuma nel colore medio della facciata.
+- **Facciate da vicino** (`src/facade.ts`): sugli edifici vicini alla camera le finestre dipinte prendono spessore.
+  Cornice in pietra con davanzale e serramento, persiane aperte ai lati o chiuse nell'apertura, porte-finestre e
+  balconi con soletta, mensole e ringhiera sono modelli fatti in Blender (vedi «Modelli fatti in Blender»),
+  ripetuti con `InstancedMesh`. Il codice ritrova sulla geometria del tile i muri (triangoli verticali dello
+  stesso edificio sullo stesso piano) e la stessa griglia di celle dello shader, e posa un elemento solo dove
+  sta tutto dentro il muro. Che cosa c'è in una cella (finestra, persiana chiusa, balcone, vetrina) lo decidono
+  regole fatte di soli numeri interi, uguali nello shader e nel codice: da lontano resta il disegno, da vicino lo
+  stesso disegno in rilievo. I balconi si vedono entro 130 m e fanno ombra, le persiane entro 110 m, cornici e
+  serramenti entro 85 m (80, 68 e 52 m su smartphone e tablet); nel riflesso del lago non entrano. In una via
+  del centro sono circa 8 500 elementi e 0.7 ms in più per frame. Per confrontare, dalla console in sviluppo:
+  `app.facades.enabled = false`.
 - **Ortofoto sugli edifici** (`src/wallTint.ts`, sperimentale): l'ortofoto non è rettificata sugli edifici, quindi
   un punto a quota h è disegnato spostato in direzione opposta alla linea di volo (a Lugano le linee vanno da est
   a ovest e lo spostamento arriva a circa 0.2 m per metro di quota). Per i tile di edifici entro 700 m si scaricano
@@ -233,11 +250,32 @@ Dati © swisstopo.
   sono masse a bozzi con tre livelli di dettaglio, colorate con l'ortofoto nel punto in cui sta l'albero: dall'alto
   il bosco resta quello della foto, di lato acquista volume e ombre. Entro 700 m dalle masse escono ciuffi di
   foglie (quadrati con una texture ritagliata, generata all'avvio) che rompono il profilo; il bordo resta morbido
-  grazie all'MSAA. Si vedono fino a 2.2 km.
+  grazie all'MSAA. Si vedono fino a 2.2 km. Entro 130 m l'albero è quello modellato in Blender: tronco un po'
+  storto con quattro rami, sei masse di fogliame e 110 ciuffi (836 triangoli); se il file non arriva restano
+  gli alberi generati.
 - **Resa finale**: la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui riflessi del sole e
   tone mapping ACES. Il buffer di profondità è quello standard (piano vicino a 30 cm): quello logaritmico
   impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo il fondale del lago, che sta 25 cm
   sotto l'acqua, nel modello è abbassato di 40 m.
+
+## Modelli fatti in Blender
+
+L'albero vicino e gli elementi di facciata stanno in `src/models/` (`albero.glb`, `facciata.glb`: finestra,
+porta-finestra, persiane aperte, persiane chiuse, balcone). Li genera `scripts/blender/modelli.py`: pochi
+triangoli (da 42 a 274 per elemento), niente texture, il colore nei vertici.
+
+```bash
+blender -b -P scripts/blender/modelli.py   # ricostruisce i modelli ed esporta i due file
+```
+
+Lo stesso script si può eseguire in un Blender aperto, anche dal server MCP di Blender: `build()` crea la
+scena «Ceresio» con i modelli e un muro di prova di tre piani su cui guardarli, `export()` scrive i file.
+Le misure della cella e dell'apertura in cima allo script devono restare uguali a `FACADE` in
+`src/buildingLod.ts`: l'origine di ogni elemento è il centro della finestra dipinta dallo shader.
+
+Le skill per three.js in `.claude/skills/` (`npx skills add cloudai-x/threejs-skills`, versione registrata in
+`skills-lock.json`) servono a chi lavora al progetto con un agente: prestazioni, materiali, caricamento,
+compressione dei modelli.
 
 ## Percorso disegnato
 

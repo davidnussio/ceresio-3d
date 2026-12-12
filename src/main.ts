@@ -1,11 +1,11 @@
 import {
 	ACESFilmicToneMapping,
-	Clock,
 	HalfFloatType,
 	UnsignedByteType,
 	MathUtils,
 	PerspectiveCamera,
 	Scene,
+	Timer,
 	Vector2,
 	Vector3,
 	WebGLRenderer,
@@ -113,8 +113,9 @@ async function main() {
 	performance.mark('terreno');
 
 	// Edifici e alberi
-	const { tiles: buildings, lod: buildingLod } = createBuildings(frame, camera, renderer, lit, ortho);
-	scene.add(buildings.group);
+	// (su smartphone e tablet gli elementi di facciata si fermano più vicino)
+	const { tiles: buildings, lod: buildingLod, facades } = createBuildings(frame, camera, renderer, lit, ortho, handheld ? 80 : undefined);
+	scene.add(buildings.group, facades.group);
 	const trees = createTrees(frame, camera, renderer, lit, ortho);
 	scene.add(trees.tiles.group, trees.group);
 
@@ -123,7 +124,18 @@ async function main() {
 		city.lakeLevel === undefined
 			? undefined
 			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
-					withNearbyBuildingsOnly(buildings, camera.position, 600, () => trees.withNearbyOnly(camera.position, 500, render)),
+					withNearbyBuildingsOnly(buildings, camera.position, 600, () =>
+						trees.withNearbyOnly(camera.position, 500, () => {
+							// cornici e ringhiere nel riflesso non si distinguono
+							const shown = facades.group.visible;
+							facades.group.visible = false;
+							try {
+								render();
+							} finally {
+								facades.group.visible = shown;
+							}
+						}),
+					),
 					handheld ? 512 : 1024,
 				);
 	if (lake) {
@@ -351,16 +363,19 @@ async function main() {
 		trees.resize();
 	});
 
-	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer, model } });
+	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, facades, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer, model } });
 	loading.classList.add('done');
 	performance.mark('scena');
 
-	const clock = new Clock();
+	// Timer al posto di Clock (deprecato da r183): collegato al documento, riparte da zero quando la
+	// scheda torna visibile, così al ritorno non arriva un passo di molti secondi
+	const timer = new Timer();
+	timer.connect(document);
 	const view = new Vector3();
 	let statusTimer = 0;
 	let firstFrame = false;
-	const frameLoop = () => {
-		const dt = clock.getDelta();
+	const frameLoop = (timestamp?: number) => {
+		const dt = timer.update(timestamp).getDelta();
 		controls.analog.forward = touch.move.y;
 		controls.analog.right = touch.move.x;
 		controls.analog.up = touch.vertical;
@@ -380,6 +395,7 @@ async function main() {
 		atmosphere.update(dt);
 		buildings.update();
 		buildingLod.update(camera.position, dt);
+		facades.update(camera.position);
 		trees.update();
 		const here = frame.toLV95(camera.position.x, camera.position.z);
 		camera.getWorldDirection(view);

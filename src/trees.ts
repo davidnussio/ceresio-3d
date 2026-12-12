@@ -1,5 +1,3 @@
-import { TilesRenderer } from '3d-tiles-renderer';
-import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
 import {
 	BufferAttribute,
 	BufferGeometry,
@@ -27,16 +25,22 @@ import {
 	Vector3,
 	type WebGLRenderer,
 } from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
+import treeUrl from './models/albero.glb?url';
 import { ORTHO_GLSL, type Ortho } from './ortho';
+import { createTiles } from './tiles';
 
 /**
  * Alberi: posizione e altezza vengono dal tileset swisstopo della vegetazione (un albero per
  * istanza, anche nei boschi). Il modello swisstopo è schematico, quindi dei tile si tengono
  * solo le istanze e si disegnano chiome proprie, colorate con l'ortofoto nel punto in cui
  * sta l'albero: dall'alto il bosco resta quello della foto, di lato acquista volume e ombre.
+ *
+ * Da vicino l'albero è quello modellato in Blender (scripts/blender/modelli.py): tronco con i rami,
+ * sei masse di fogliame e i ciuffi che ne escono. Più lontano, e finché il modello non è arrivato,
+ * valgono gli alberi costruiti qui da makeTree.
  */
 const TREES_URL = 'https://3d.geo.admin.ch/ch.swisstopo.vegetation.3d/v1/tileset.json';
 const TILESET_ERROR = 54.7; // errore geometrico dei nodi del tileset, uguale a tutti i livelli
@@ -144,6 +148,7 @@ function makeTree(detail: number, lumps: number[][], cards: number, trunk: boole
 	const positions: number[] = [];
 	const normals: number[] = [];
 	const uvs: number[] = [];
+	let barkFrom = Infinity; // primo vertice del tronco
 	const d = new Vector3();
 	const n = new Vector3();
 	// con i ciuffi attorno, le masse si ritirano un po' verso l'interno
@@ -208,6 +213,7 @@ function makeTree(detail: number, lumps: number[][], cards: number, trunk: boole
 
 	if (trunk) {
 		const cyl = new CylinderGeometry(0.022, 0.04, 0.45, 6, 1, true).translate(0, 0.225, 0).toNonIndexed();
+		barkFrom = positions.length / 3;
 		positions.push(...(cyl.attributes.position.array as Float32Array));
 		normals.push(...(cyl.attributes.normal.array as Float32Array));
 		for (let i = 0; i < cyl.attributes.position.count; i++) uvs.push(SOLID_UV, SOLID_UV);
@@ -217,12 +223,87 @@ function makeTree(detail: number, lumps: number[][], cards: number, trunk: boole
 	g.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
 	g.setAttribute('normal', new BufferAttribute(new Float32Array(normals), 3));
 	g.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2));
+	const bark = new Uint8Array(positions.length / 3);
+	if (barkFrom < bark.length) bark.fill(1, barkFrom);
+	g.setAttribute('aBark', new BufferAttribute(bark, 1));
+	return g;
+}
+
+/**
+ * Albero modellato in Blender, portato alle convenzioni di makeTree: alto 1, chioma larga 1, base
+ * nell'origine, `aBark` a 1 su tronco e rami. Le normali si rifanno qui: quelle del file sono piatte,
+ * faccia per faccia, mentre la chioma deve prendere luce come un volume solo.
+ */
+async function loadTree(): Promise<BufferGeometry> {
+	const gltf = await new GLTFLoader().loadAsync(treeUrl);
+	const source = (gltf.scene.getObjectByName('albero') as Mesh | undefined)?.geometry;
+	if (!source?.index || !source.attributes._bark) throw new Error('albero.glb senza il modello atteso');
+	const pos = source.attributes.position;
+	const uv = source.attributes.uv;
+	const barkIn = source.attributes._bark;
+	const count = pos.count;
+	let top = 0;
+	let x0 = Infinity;
+	let x1 = -Infinity;
+	let z0 = Infinity;
+	let z1 = -Infinity;
+	for (let i = 0; i < count; i++) {
+		top = Math.max(top, pos.getY(i));
+		x0 = Math.min(x0, pos.getX(i));
+		x1 = Math.max(x1, pos.getX(i));
+		z0 = Math.min(z0, pos.getZ(i));
+		z1 = Math.max(z1, pos.getZ(i));
+	}
+	const sx = 1 / Math.max(x1 - x0, z1 - z0);
+	const sy = 1 / top;
+	const positions = new Float32Array(count * 3);
+	for (let i = 0; i < count; i++) positions.set([pos.getX(i) * sx, pos.getY(i) * sy, pos.getZ(i) * sx], i * 3);
+
+	// normali lisce: ogni vertice prende la somma delle normali delle facce che toccano quel punto
+	const index = source.index.array;
+	const smooth = new Map<string, Vector3>();
+	const key = (i: number) => `${Math.round(positions[i * 3] * 2e3)},${Math.round(positions[i * 3 + 1] * 2e3)},${Math.round(positions[i * 3 + 2] * 2e3)}`;
+	const a = new Vector3();
+	const b = new Vector3();
+	const c = new Vector3();
+	for (let f = 0; f < index.length; f += 3) {
+		a.fromArray(positions, index[f] * 3);
+		b.fromArray(positions, index[f + 1] * 3).sub(a);
+		c.fromArray(positions, index[f + 2] * 3).sub(a);
+		b.cross(c);
+		for (let v = 0; v < 3; v++) {
+			const k = key(index[f + v]);
+			const sum = smooth.get(k);
+			if (sum) sum.add(b);
+			else smooth.set(k, b.clone());
+		}
+	}
+	const normals = new Float32Array(count * 3);
+	const bark = new Uint8Array(count);
+	const n = new Vector3();
+	for (let i = 0; i < count; i++) {
+		const own = smooth.get(key(i))!;
+		bark[i] = barkIn.getX(i) > 0.5 ? 1 : 0;
+		const card = Math.abs(uv.getX(i) - SOLID_UV) > 0.01 || Math.abs(uv.getY(i) - SOLID_UV) > 0.01;
+		if (bark[i]) n.copy(own).normalize();
+		else {
+			crownNormal(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2], n);
+			// le masse tengono un po' della loro forma, i ciuffi prendono luce come la chioma intera
+			if (!card) n.multiplyScalar(0.7).addScaledVector(a.copy(own).normalize(), 0.3).normalize();
+		}
+		n.toArray(normals, i * 3);
+	}
+	const g = new BufferGeometry();
+	g.setIndex(source.index);
+	g.setAttribute('position', new BufferAttribute(positions, 3));
+	g.setAttribute('normal', new BufferAttribute(normals, 3));
+	g.setAttribute('uv', uv);
+	g.setAttribute('aBark', new BufferAttribute(bark, 1));
 	return g;
 }
 
 export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer: WebGLRenderer, lit: Lit, ortho: Ortho) {
-	const tiles = new TilesRenderer(TREES_URL);
-	tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: new DRACOLoader().setDecoderPath('draco/') }));
+	const tiles = createTiles(TREES_URL);
 	tiles.setCamera(camera);
 	// stessa correzione degli edifici: quota LN02 usata come quota ellissoidica
 	tiles.group.matrixAutoUpdate = false;
@@ -252,10 +333,10 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 	const material = lit(treeMaterial, 'tree', (shader) => {
 		Object.assign(shader.uniforms, ortho.uniforms);
 		shader.vertexShader = shader.vertexShader
-			.replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
-			.replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position;');
+			.replace('#include <common>', '#include <common>\nattribute float aBark;\nvarying vec3 vObj;\nvarying float vBark;')
+			.replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position;\nvBark = aBark;');
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', `#include <common>\nvarying vec3 vObj;\n${ORTHO_GLSL}`)
+			.replace('#include <common>', `#include <common>\nvarying vec3 vObj;\nvarying float vBark;\n${ORTHO_GLSL}`)
 			.replace(
 				'#include <color_fragment>',
 				/* glsl */ `
@@ -285,7 +366,7 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 					// più scuro in basso e nelle pieghe tra le masse di fogliame, dove la luce non entra
 					float depth = smoothstep( 0.12, 0.46, length( ( vObj - vec3( 0.0, 0.62, 0.0 ) ) * vec3( 1.0, 1.15, 1.0 ) ) );
 					leaf *= mix( 1.0, leafTone, 0.6 ) * ( 0.45 + 1.0 * clump ) * mix( 0.5, 1.0, smoothstep( 0.25, 0.9, vObj.y ) ) * mix( 0.6, 1.0, depth ) * ( 0.8 + 0.3 * vColor.z );
-					float trunk = step( length( vObj.xz ), 0.045 ) * step( vObj.y, 0.36 );
+					float trunk = step( 0.5, vBark );
 					diffuseColor.rgb = mix( leaf, vec3( 0.07, 0.05, 0.035 ), trunk );
 				#endif`,
 			)
@@ -413,6 +494,16 @@ export function createTrees(frame: GeoFrame, camera: PerspectiveCamera, renderer
 	});
 
 	const each = (fn: (t: TileTrees) => void) => loaded.forEach(fn);
+
+	// l'albero di Blender prende il posto del livello più vicino, anche nei tile già arrivati
+	loadTree().then(
+		(tree) => {
+			geometries[0].dispose();
+			geometries[0] = tree;
+			each((t) => (t.meshes[0].geometry = tree));
+		},
+		(err) => console.warn('Modello dell\'albero non caricato: restano gli alberi generati', err),
+	);
 
 	return {
 		tiles,

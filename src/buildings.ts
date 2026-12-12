@@ -1,19 +1,17 @@
-import { TilesRenderer } from '3d-tiles-renderer';
-import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
+import type { TilesRenderer } from '3d-tiles-renderer';
 import { Box3, type Camera, type Mesh, type Object3D, Sphere, Vector3, type WebGLRenderer } from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import type { Lit } from './atmosphere';
 import { BuildingLod } from './buildingLod';
+import { Facades } from './facade';
 import type { GeoFrame } from './geo';
 import type { Ortho } from './ortho';
+import { createTiles } from './tiles';
 
 const BUILDINGS_URL = 'https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json';
 
 /** swissBUILDINGS3D come 3D Tiles (ECEF), riportati nel sistema locale della scena. */
-export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGLRenderer, lit: Lit, ortho: Ortho) {
-	const tiles = new TilesRenderer(BUILDINGS_URL);
-	const draco = new DRACOLoader().setDecoderPath('draco/');
-	tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
+export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGLRenderer, lit: Lit, ortho: Ortho, facadeRange?: number) {
+	const tiles = createTiles(BUILDINGS_URL);
 	tiles.errorTarget = 10;
 	tiles.setCamera(camera);
 	tiles.setResolutionFromRenderer(camera, renderer);
@@ -49,7 +47,10 @@ export function createBuildings(frame: GeoFrame, camera: Camera, renderer: WebGL
 		lod.prepare(scene, tiles.group.matrix);
 	});
 
-	return { tiles, lod };
+	// Cornici, persiane e balconi veri sugli edifici vicini
+	const facades = new Facades(tiles, lit, { range: facadeRange });
+
+	return { tiles, lod, facades };
 }
 
 /**
