@@ -119,6 +119,83 @@ export const HAZE_RANGE = [0.125, 400] as const;
 /** Visibilità al fondovalle in metri (contrasto ridotto al 2 %) per una data foschia. */
 export const visibility = (haze: number) => 3.912 / (HAZE_DENSITY * haze);
 
+/**
+ * Il ciclo sulle cascate di CSM legge ogni mappa d'ombra con `getShadow( directionalShadowMap[ i ], ... )`. Sul PowerVR
+ * del Pixel 10 uno shader grande perde la mappa nel passaggio alla funzione dalla terza cascata in poi: ogni lettura
+ * risponde «in ombra» e il terreno lontano resta senza sole, mentre tetti e alberi lo ricevono. Nessun errore: il
+ * programma è collegato, uniform e unità di texture sono giusti. Leggere la mappa sul posto, con gli stessi cinque
+ * campioni, è ciò che il driver esegue bene (visto in futuraliv sul telefono, 2026-12-20).
+ *
+ * Le cascate sono un solo sole: le ombre si mescolano dove due cascate si incontrano e la luce si somma una volta
+ * sola, invece di una per cascata come fa CSM; il risultato è lo stesso.
+ */
+const CSM_FADE = '#if defined( USE_SHADOWMAP ) && defined( CSM_FADE )';
+const CASCADES_IN_PLACE = /* glsl */ `#if defined( USE_SHADOWMAP ) && defined( CSM_FADE ) && defined( SHADOWMAP_TYPE_PCF ) && NUM_DIR_LIGHT_SHADOWS > 0
+		getDirectionalLightInfo( directionalLights[ 0 ], directLight );
+		float csmShadow = 1.0;
+		if ( receiveShadow ) {
+			csmShadow = 0.0;
+			float csmPhi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
+			vec2 csmCascade;
+			float csmCenter;
+			float csmMargin;
+			float csmNear;
+			float csmFar;
+			#pragma unroll_loop_start
+			for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
+				// la profondità cresce allontanandosi dalla camera: x è l'inizio della cascata, y la fine
+				csmCascade = CSM_cascades[ i ];
+				csmCenter = ( csmCascade.x + csmCascade.y ) / 2.0;
+				csmMargin = linearDepth < csmCenter ? csmCascade.x : csmCascade.y;
+				csmMargin = 0.25 * csmMargin * csmMargin;
+				csmNear = csmCascade.x - csmMargin / 2.0;
+				csmFar = csmCascade.y + csmMargin / 2.0;
+				if ( linearDepth >= csmNear && ( linearDepth < csmFar || UNROLLED_LOOP_INDEX == CSM_CASCADES - 1 ) ) {
+					float csmWeight = csmMargin > 0.0 ? clamp( min( linearDepth - csmNear, csmFar - linearDepth ) / csmMargin, 0.0, 1.0 ) : 1.0;
+					directionalLightShadow = directionalLightShadows[ i ];
+					vec3 csmCoord = vDirectionalShadowCoord[ i ].xyz / vDirectionalShadowCoord[ i ].w;
+					#ifdef USE_REVERSED_DEPTH_BUFFER
+						csmCoord.z -= directionalLightShadow.shadowBias;
+					#else
+						csmCoord.z += directionalLightShadow.shadowBias;
+					#endif
+					float csmLit = 1.0;
+					if ( csmCoord.x >= 0.0 && csmCoord.x <= 1.0 && csmCoord.y >= 0.0 && csmCoord.y <= 1.0 && csmCoord.z <= 1.0 ) {
+						// i campioni di getShadow() di three: mai passare il sampler a una funzione
+						vec2 csmRadius = directionalLightShadow.shadowRadius / directionalLightShadow.shadowMapSize;
+						csmLit = 0.2 * (
+							texture( directionalShadowMap[ i ], vec3( csmCoord.xy + vogelDiskSample( 0, 5, csmPhi ) * csmRadius, csmCoord.z ) ) +
+							texture( directionalShadowMap[ i ], vec3( csmCoord.xy + vogelDiskSample( 1, 5, csmPhi ) * csmRadius, csmCoord.z ) ) +
+							texture( directionalShadowMap[ i ], vec3( csmCoord.xy + vogelDiskSample( 2, 5, csmPhi ) * csmRadius, csmCoord.z ) ) +
+							texture( directionalShadowMap[ i ], vec3( csmCoord.xy + vogelDiskSample( 3, 5, csmPhi ) * csmRadius, csmCoord.z ) ) +
+							texture( directionalShadowMap[ i ], vec3( csmCoord.xy + vogelDiskSample( 4, 5, csmPhi ) * csmRadius, csmCoord.z ) ) );
+						csmLit = mix( 1.0, csmLit, directionalLightShadow.shadowIntensity );
+					}
+					#if ( UNROLLED_LOOP_INDEX == CSM_CASCADES - 1 )
+						// oltre la metà dell'ultima cascata le ombre sfumano
+						if ( linearDepth > csmCenter ) {
+							csmLit = mix( 1.0, csmLit, csmWeight );
+							csmWeight = 1.0;
+						}
+					#endif
+					csmShadow += csmWeight * csmLit;
+				}
+			}
+			#pragma unroll_loop_end
+		}
+		directLight.color *= csmShadow;
+		RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+	#elif defined( USE_SHADOWMAP ) && defined( CSM_FADE )`;
+
+/** Mette le cascate lette sul posto davanti al ciclo di CSM, che resta per gli altri tipi di mappa d'ombra. */
+function cascadesInPlace(chunk: string) {
+	if (!chunk.includes(CSM_FADE)) {
+		console.warn('CSM: shader cambiato, ombre lontane non corrette su alcuni telefoni');
+		return chunk;
+	}
+	return chunk.replace(CSM_FADE, () => CASCADES_IN_PLACE);
+}
+
 export type ShaderPatch = (shader: WebGLProgramParametersWithUniforms) => void;
 /** Prepara un materiale illuminato: ombre a cascata più, se serve, una modifica allo shader. */
 export type Lit = <M extends Material>(material: M, key?: string, patch?: ShaderPatch) => M;
@@ -335,6 +412,8 @@ export function createAtmosphere(
 		lightMargin: 1800,
 	});
 	csm.fade = true;
+	// CSM ha appena messo il suo chunk
+	ShaderChunk.lights_fragment_begin = cascadesInPlace(ShaderChunk.lights_fragment_begin);
 	for (const light of csm.lights) light.shadow.autoUpdate = false;
 	const lastView = new Matrix4();
 	let dirty = true;
