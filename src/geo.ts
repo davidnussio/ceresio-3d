@@ -28,6 +28,8 @@ export interface Meta {
 	/** Pixel per km² di `overview.jpg`. */
 	overviewPx?: number;
 	geo: { spacing: number; cols: number; rows: number; lat: number[]; lon: number[]; dh: number[] };
+	/** Formato del fondale in `buildings/` e `trees/` (scripts/backdrop.mjs); manca nei dati preparati prima che esistesse. */
+	backdrop?: number;
 }
 
 /**

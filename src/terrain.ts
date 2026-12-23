@@ -1,9 +1,11 @@
 import {
 	BufferAttribute,
 	BufferGeometry,
+	DoubleSide,
 	Group,
 	MathUtils,
 	Mesh,
+	MeshBasicMaterial,
 	MeshStandardMaterial,
 	type PerspectiveCamera,
 	SRGBColorSpace,
@@ -28,7 +30,16 @@ import { ORTHO_GLSL, type Ortho } from './ortho';
  * km² (1 m/px): da lontano basta la vista d'insieme di `Ortho`.
  */
 const LEVEL_STEPS = [4, 8, 20, 40];
-const MAX_PIXEL_ERROR = 2;
+const MAX_PIXEL_ERROR = 2; // in pixel CSS; su smartphone e tablet di più, vedi src/main.ts
+/**
+ * Passo della griglia che fa ombra. Il terreno che si vede non proietta ombre: ogni cascata dovrebbe
+ * ridisegnare interi km² al dettaglio scelto per la camera (125 mila triangoli l'uno da vicino), e su un
+ * telefono erano i due terzi dei triangoli di un frame. Le proietta una copia grossolana, 5 mila
+ * triangoli per km², con ogni nodo alla quota più bassa dei dintorni: sta sempre sotto il terreno vero,
+ * quindi non mette in ombra quello che è al sole. In cambio l'ombra di una collina comincia qualche
+ * metro dopo e un muretto non ne fa.
+ */
+const SHADOW_STEP = 20;
 // Errore di un livello = questo quantile dello scarto di quota: il massimo è dominato da
 // pochi punti (pareti di roccia, argini) e terrebbe interi km² al dettaglio pieno.
 const ERROR_QUANTILE = 0.999;
@@ -39,6 +50,7 @@ const BASIS_SPACING = 50; // m, griglia di interpolazione della base locale
 const LAKE_BED_DROP = 40;
 const KEEP_SECONDS = 8; // un livello o un'ortofoto non più usati restano in memoria così a lungo
 const BUILD_BUDGET_MS = 4; // tempo per costruire livelli in un frame (almeno uno si costruisce sempre)
+const SHADOW_BUDGET_MS = 2; // tempo per costruire le copie che fanno ombra, dopo l'avvio
 const JUMP = 400; // m: dopo un salto della camera si costruisce subito tutto quello che serve
 const MAP_MARGIN = 1.3; // l'ortofoto del km² si libera a questa frazione oltre la distanza a cui si carica
 
@@ -101,7 +113,7 @@ function makeIndex(k: number) {
 }
 
 /** `lakeLevel`: quota dell'acqua; il terreno piatto appena sotto è il fondale (vedi LAKE_BED_DROP). */
-export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit, ortho: Ortho, lakeLevel = -Infinity) {
+export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit, ortho: Ortho, lakeLevel = -Infinity, pixelError = MAX_PIXEL_ERROR) {
 	const { area, step, cols, rows } = frame.meta;
 	const group = new Group();
 	group.name = 'terrain';
@@ -208,7 +220,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 		geom.computeBoundingSphere();
 		const mesh = new Mesh(geom, ch.mat);
 		mesh.name = `terrain_${ch.e / 1000}_${ch.n / 1000}_lod${li}`;
-		mesh.castShadow = true;
+		mesh.castShadow = false; // l'ombra la fa la copia grossolana, vedi SHADOW_STEP
 		mesh.receiveShadow = true;
 		mesh.visible = false;
 		group.add(mesh);
@@ -257,6 +269,48 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 		ch.mat.needsUpdate = true;
 		ch.mapState = 'none';
 		ch.mapIdle = 0;
+	};
+
+	// Copia del terreno che fa solo ombra. I triangoli sono girati al contrario: da sopra, cioè da dove
+	// sta sempre la camera, sono facce posteriori e la scheda grafica le scarta subito; la luce li vede
+	// perché per le ombre vale `shadowSide`. Così il mesh sta in scena senza costare nel disegno.
+	const shadowSide = 1000 / SHADOW_STEP + 1;
+	const shadowIndex: number[] = [];
+	for (let j = 0; j < shadowSide - 1; j++)
+		for (let i = 0; i < shadowSide - 1; i++) {
+			const a = j * shadowSide + i;
+			shadowIndex.push(a, a + shadowSide, a + 1, a + 1, a + shadowSide, a + shadowSide + 1);
+		}
+	const shadowIndices = new BufferAttribute(new Uint16Array(shadowIndex), 1);
+	const shadowMaterial = new MeshBasicMaterial({ colorWrite: false, depthWrite: false, fog: false, shadowSide: DoubleSide });
+	const buildShadow = ({ e, n }: Chunk) => {
+		const m = SHADOW_STEP / step;
+		const c0 = (e - area.e0) / step;
+		const r0 = (n - area.n0) / step;
+		// quota più bassa entro un passo, prima lungo le righe poi lungo le colonne
+		const rowsSpan = (shadowSide - 1) * m + 2 * m + 1;
+		const rowMin = new Float32Array(rowsSpan * shadowSide);
+		for (let r = 0; r < rowsSpan; r++)
+			for (let i = 0; i < shadowSide; i++) {
+				let low = Infinity;
+				for (let d = -m; d <= m; d++) low = Math.min(low, H(c0 + i * m + d, r0 - m + r));
+				rowMin[r * shadowSide + i] = low;
+			}
+		const pos = new Float32Array(shadowSide * shadowSide * 3);
+		for (let j = 0; j < shadowSide; j++)
+			for (let i = 0; i < shadowSide; i++) {
+				let low = Infinity;
+				for (let r = j * m; r <= j * m + 2 * m; r++) low = Math.min(low, rowMin[r * shadowSide + i]);
+				local(e + i * SHADOW_STEP, n + j * SHADOW_STEP, low < lakeLevel - 0.15 ? low - LAKE_BED_DROP : low, pos, (j * shadowSide + i) * 3);
+			}
+		const geom = new BufferGeometry();
+		geom.setAttribute('position', new BufferAttribute(pos, 3).onUpload(freeAfterUpload));
+		geom.setIndex(shadowIndices);
+		geom.computeBoundingSphere();
+		const mesh = new Mesh(geom, shadowMaterial);
+		mesh.name = `terrain_${e / 1000}_${n / 1000}_shadow`;
+		mesh.castShadow = true;
+		group.add(mesh);
 	};
 
 	const chunks: Chunk[] = [];
@@ -369,6 +423,8 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 	const closest = new Vector3();
 	const lastCam = new Vector3(Infinity, 0, 0);
 	const queue: Chunk[] = [];
+	// le copie che fanno ombra si costruiscono dopo l'avvio, dal km² più vicino: non devono ritardare il primo frame
+	const shadowQueue = [...chunks];
 	return {
 		group,
 		/**
@@ -389,7 +445,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 				const d = (ch.d = Math.max(closest.distanceTo(cam), 1));
 				let want = 0;
 				for (let l = coarsest; l > 0; l--) {
-					const limit = MAX_PIXEL_ERROR * (l > ch.want ? HYSTERESIS : 1);
+					const limit = pixelError * (l > ch.want ? HYSTERESIS : 1);
 					if ((ch.errors[l] * k) / d <= limit) {
 						want = l;
 						break;
@@ -418,6 +474,16 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 				}
 			}
 			lastCam.copy(cam);
+
+			if (shadowQueue.length) {
+				const start = performance.now();
+				do {
+					let next = 0;
+					for (let i = 1; i < shadowQueue.length; i++) if (shadowQueue[i].d < shadowQueue[next].d) next = i;
+					buildShadow(shadowQueue.splice(next, 1)[0]);
+				} while (shadowQueue.length && performance.now() - start < SHADOW_BUDGET_MS);
+				changed = true;
+			}
 
 			for (const ch of chunks) {
 				// si mostra il livello costruito più vicino a quello voluto, a parità il più fine

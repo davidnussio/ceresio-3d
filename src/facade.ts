@@ -89,6 +89,8 @@ export class Facades {
 	readonly group = new Group();
 	readonly stats = { tiles: 0, instances: 0, ms: 0 };
 	enabled = true;
+	/** Ci sono tile vicini i cui elementi non sono ancora pronti (o i modelli stanno ancora arrivando). */
+	pending = true;
 
 	private tiles: TilesRenderer;
 	private material: MeshStandardMaterial;
@@ -128,6 +130,7 @@ export class Facades {
 		} catch (err) {
 			// senza modelli restano le facciate disegnate dallo shader
 			console.warn('Elementi di facciata non caricati', err);
+			this.pending = false;
 		}
 	}
 
@@ -137,6 +140,7 @@ export class Facades {
 		let changed = visible !== this.group.visible;
 		this.group.visible = visible;
 		if (!this.parts || !visible) return changed;
+		let waiting = 0;
 		let next: Object3D | undefined;
 		let nextD = Math.min(BUILD_WITHIN, this.range + 40);
 		for (const scene of this.tiles.group.children) {
@@ -146,6 +150,7 @@ export class Facades {
 			const d = Math.max(0, sphere.center.distanceTo(cameraPos) - sphere.radius);
 			const tile = this.built.get(scene);
 			if (!tile) {
+				if (d < Math.min(BUILD_WITHIN, this.range + 40)) waiting++;
 				if (lod.walls && d < nextD) {
 					next = scene;
 					nextD = d;
@@ -156,8 +161,8 @@ export class Facades {
 				this.drop(scene);
 				continue;
 			}
-			// solo con il livello completo: gli altri non hanno gli stessi muri
-			const usable = lod.level === 0 && scene.visible;
+			// solo dove si vede il tile completo: il fondale non ha gli stessi muri
+			const usable = lod.shown && scene.visible;
 			for (const chunk of tile.chunks) {
 				const cd = chunk.sphere.center.distanceTo(cameraPos) - chunk.sphere.radius;
 				for (const { mesh, reach } of chunk.meshes) {
@@ -168,6 +173,7 @@ export class Facades {
 			}
 		}
 		if (next) this.build(next);
+		this.pending = waiting > (next ? 1 : 0);
 		return changed;
 	}
 
@@ -199,7 +205,7 @@ export class Facades {
 			instances++;
 		};
 		for (const wall of lod.walls!) this.dress(wall, put);
-		for (const c of chimneys(lod.meshes[0]!, lod.bare)) put('comignolo', c.x, c.y, c.z, c.ax, c.az, c.scale, c.scale);
+		for (const c of chimneys(lod.mesh, lod.bare)) put('comignolo', c.x, c.y, c.z, c.ax, c.az, c.scale, c.scale);
 
 		const chunks: Chunk[] = [];
 		for (const list of lists.values()) {

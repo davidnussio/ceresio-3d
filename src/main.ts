@@ -1,20 +1,4 @@
-import {
-	ACESFilmicToneMapping,
-	HalfFloatType,
-	UnsignedByteType,
-	MathUtils,
-	PerspectiveCamera,
-	Scene,
-	Timer,
-	Vector2,
-	Vector3,
-	WebGLRenderer,
-	WebGLRenderTarget,
-} from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ACESFilmicToneMapping, Group, MathUtils, PerspectiveCamera, Scene, Timer, Vector3, WebGLRenderer } from 'three';
 import { createAtmosphere } from './atmosphere';
 import { createAtmospherePanel } from './atmospherePanel';
 import { CITIES, cityUrl, currentCity, positionUrl, type UrlPosition, urlPositions } from './cities';
@@ -26,6 +10,8 @@ import { Minimap } from './minimap';
 import { UserModel } from './model';
 import { Ortho } from './ortho';
 import { PathTour, STYLES, type TourStyle } from './path';
+import { createPost } from './post';
+import { createResolution } from './resolution';
 import { buildTerrain } from './terrain';
 import { isTouchDevice, pressKey, TouchControls } from './touch';
 import { createTrees } from './trees';
@@ -39,6 +25,14 @@ const EXPOSURE = 0.85;
 const NEAR_MIN = 0.3;
 const NEAR_MAX = 100;
 const NEAR_FREE_HEIGHT = 150;
+/**
+ * Ordine di disegno, dal più vicino al più lontano: ogni pixel coperto da un edificio o da un albero
+ * risparmia lo shader del terreno che ci starebbe dietro, e il cielo si calcola solo dove si vede.
+ * Vale per gruppi: dentro un gruppo three.js ordina per materiale e poi per distanza.
+ */
+const ORDER = { buildings: -30, trees: -20, backdrop: -10, lake: -7, terrain: -5 };
+/** All'avvio la scena si mostra quando attorno alla camera c'è tutto, ma non si aspetta più di così. */
+const SETTLE_MAX_MS = 8000;
 const loading = $('loading');
 const loadingText = $('loading-text');
 const status = $('status');
@@ -73,12 +67,12 @@ async function main() {
 	const metaRes = await request('meta', 'meta.json');
 	if (!metaRes.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);
 	const meta = (await metaRes.json()) as Meta;
-	if (!meta.terrain) throw new Error(`Dati di ${city.name} in un formato vecchio: esegui "pnpm prepare-data"`);
+	if (!meta.terrain || !meta.backdrop) throw new Error(`Dati di ${city.name} in un formato vecchio: esegui "pnpm prepare-data"`);
 	const heights = await decodeHeights(await terrainRes, meta);
 	performance.mark('dati');
 	const frame = new GeoFrame(meta, heights, dataDir);
 
-	// L'antialiasing lo fa il buffer HDR del compositore (MSAA), non il canvas.
+	// L'antialiasing lo fa il buffer HDR della resa finale (MSAA, src/post.ts), non il canvas.
 	// Profondità standard, non logaritmica: quella logaritmica scrive la profondità nel fragment shader
 	// e impedisce alla GPU di scartare in anticipo i pixel nascosti, che qui costano (ombre, ortofoto).
 	// In cambio il piano vicino sale con la quota (vedi NEAR_*): a 30 cm fissi, da 7 km il buffer
@@ -99,6 +93,7 @@ async function main() {
 	const atmosphere = createAtmosphere(scene, camera, renderer, {
 		shadowMapSize: handheld ? 1024 : 2048,
 		baseLevel: city.baseLevel,
+		slowShadows: handheld,
 	});
 	const { lit } = atmosphere;
 
@@ -107,18 +102,24 @@ async function main() {
 
 	// Terreno, con livelli di dettaglio
 	const t0 = performance.now();
-	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel);
+	// (su smartphone e tablet un errore di tre pixel invece di due: lo schermo è piccolo e i triangoli costano)
+	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel, handheld ? 3 : undefined);
+	terrain.group.renderOrder = ORDER.terrain;
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
 	performance.mark('terreno');
 
-	// Edifici e alberi
-	// (su smartphone e tablet gli elementi di facciata si fermano più vicino)
-	const { tiles: buildings, lod: buildingLod, facades } = createBuildings(frame, camera, renderer, lit, ortho, handheld ? 80 : undefined);
-	scene.add(buildings.group, facades.group);
-	const trees = createTrees(frame, camera, renderer, lit, ortho);
-	scene.add(trees.tiles.group, trees.group);
-	for (const group of [buildings.group, trees.group, facades.group]) {
+	// Edifici e alberi: il fondale di tutta l'area, più da vicino i tile completi e gli elementi di facciata
+	// (su smartphone e tablet gli elementi di facciata si fermano più vicino, e così il livello a 1 m del fondale)
+	const { tiles: buildings, lod: buildingLod, backdrop, facades } = createBuildings(frame, camera, renderer, lit, ortho, handheld ? { facadeRange: 80, mid: 1300 } : undefined);
+	buildings.group.renderOrder = facades.group.renderOrder = ORDER.buildings;
+	backdrop.group.renderOrder = ORDER.backdrop;
+	scene.add(buildings.group, facades.group, backdrop.group);
+	// (su smartphone e tablet gli alberi si fermano prima e fanno ombra solo quelli vicini: lì costano i vertici)
+	const trees = createTrees(frame, camera, renderer, lit, ortho, handheld ? { range: 1500, farShadows: false } : undefined);
+	trees.group.renderOrder = ORDER.trees;
+	scene.add(trees.group);
+	for (const group of [buildings.group, trees.group, facades.group, backdrop.group]) {
 		group.addEventListener('childadded', atmosphere.invalidate);
 		group.addEventListener('childremoved', atmosphere.invalidate);
 	}
@@ -129,44 +130,46 @@ async function main() {
 			? undefined
 			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
 					withNearbyBuildingsOnly(buildings, camera.position, 600, () =>
-						trees.withNearbyOnly(camera.position, 500, () => {
-							// cornici e ringhiere nel riflesso non si distinguono
-							const shown = facades.group.visible;
-							facades.group.visible = false;
-							try {
-								render();
-							} finally {
-								facades.group.visible = shown;
-							}
-						}),
+						backdrop.withNearbyOnly(camera.position, 600, () =>
+							trees.withNearbyOnly(camera.position, 500, () => {
+								// cornici e ringhiere nel riflesso non si distinguono
+								const shown = facades.group.visible;
+								facades.group.visible = false;
+								try {
+									render();
+								} finally {
+									facades.group.visible = shown;
+								}
+							}),
+						),
 					),
 					handheld ? 512 : 1024,
+					handheld ? 0.04 : 0,
 				);
 	if (lake) {
-		scene.add(lake.mesh);
+		// in un gruppo, per l'ordine di disegno: prima del terreno, che sotto il lago ha solo il fondale
+		const lakeGroup = new Group();
+		lakeGroup.renderOrder = ORDER.lake;
+		lakeGroup.add(lake.mesh);
+		scene.add(lakeGroup);
 		atmosphere.bindWater(lake.mesh.material.uniforms);
 	}
 
 	// Pannello per ora del giorno, meteo e foschia (tasto L)
 	const skyPanel = createAtmospherePanel(atmosphere);
 
-	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping.
-	// Senza buffer a virgola mobile (alcuni smartphone) si resta a 8 bit: niente alone sui riflessi.
-	const hdr = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
-	const composer = new EffectComposer(
-		renderer,
-		new WebGLRenderTarget(innerWidth, innerHeight, { type: hdr ? HalfFloatType : UnsignedByteType, samples: 4 }),
-	);
-	composer.addPass(new RenderPass(scene, camera));
-	// Solo l'alone è sfocato: calcolarlo a risoluzione CSS anche sui display Retina.
-	const bloom = hdr ? new UnrealBloomPass(new Vector2(innerWidth, innerHeight), 0.1, 0.4, 1.4) : null;
-	if (bloom) composer.addPass(bloom);
-	composer.addPass(new OutputPass());
-	const resizeComposer = () => {
-		composer.setSize(innerWidth, innerHeight);
-		bloom?.setSize(innerWidth, innerHeight);
-	};
-	resizeComposer();
+	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping (src/post.ts)
+	const post = createPost(renderer, scene, camera);
+	const resizePost = () => post.setSize(innerWidth, innerHeight, renderer.getPixelRatio());
+	resizePost();
+
+	// Risoluzione adattiva: meno pixel quando la scheda grafica non tiene i 60 frame al secondo
+	const maxPixelRatio = renderer.getPixelRatio();
+	const resolution = createResolution(renderer, maxPixelRatio, (ratio) => {
+		renderer.setPixelRatio(ratio);
+		resizePost();
+		buildings.setResolutionFromRenderer(camera, renderer);
+	});
 
 	const collider = new BuildingCollider(buildings);
 	const controls = new NavigatorControls(camera, renderer.domElement, frame);
@@ -339,7 +342,7 @@ async function main() {
 		if (tour.active) return; // durante il percorso valgono solo i suoi tasti
 		if (PLACES[e.code]) go(e.code);
 		if (e.code === 'KeyB') {
-			buildings.group.visible = !buildings.group.visible;
+			buildings.group.visible = backdrop.group.visible = !buildings.group.visible;
 			atmosphere.invalidate();
 			flash(buildings.group.visible ? 'Edifici visibili' : 'Edifici nascosti');
 		}
@@ -368,14 +371,16 @@ async function main() {
 		camera.aspect = innerWidth / innerHeight;
 		camera.updateProjectionMatrix();
 		renderer.setSize(innerWidth, innerHeight);
-		resizeComposer();
+		resizePost();
 		atmosphere.resize();
 		buildings.setResolutionFromRenderer(camera, renderer);
-		trees.resize();
 	});
 
-	if (import.meta.env.DEV) Object.assign(window, { app: { scene, camera, renderer, terrain, buildings, buildingLod, facades, frame, controls, collider, tour, atmosphere, ortho, trees, lake, composer, model } });
-	loading.classList.add('done');
+	if (import.meta.env.DEV)
+		Object.assign(window, {
+			app: { scene, camera, renderer, terrain, buildings, buildingLod, backdrop, facades, frame, controls, collider, tour, atmosphere, ortho, trees, lake, post, model, resolution },
+		});
+	loadingText.textContent = 'Carico edifici e alberi…';
 	performance.mark('scena');
 
 	// Timer al posto di Clock (deprecato da r183): collegato al documento, riparte da zero quando la
@@ -385,7 +390,12 @@ async function main() {
 	const view = new Vector3();
 	let statusTimer = 0;
 	let firstFrame = false;
+	let revealed = false;
+	let quietFrames = 0; // frame di fila senza tile vicini in arrivo né finestre da preparare
+	let tilesSettled: (() => void) | null = null;
 	const frameLoop = (timestamp?: number) => {
+		const began = performance.now();
+		resolution.begin();
 		const dt = timer.update(timestamp).getDelta();
 		controls.analog.forward = touch.move.y;
 		controls.analog.right = touch.move.x;
@@ -404,15 +414,30 @@ async function main() {
 		camera.updateMatrixWorld();
 		if (terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt)) atmosphere.invalidate();
 		buildings.update();
-		if (buildingLod.update(camera.position, dt)) atmosphere.invalidate();
+		if (backdrop.update(camera.position, dt)) atmosphere.invalidate();
+		// prima che la scena si veda, le finestre degli edifici vicini si preparano tutte insieme
+		if (buildingLod.update(camera.position, dt, revealed ? 0 : 30)) atmosphere.invalidate();
 		if (facades.update(camera.position)) atmosphere.invalidate();
 		if (trees.update()) atmosphere.invalidate();
+		if (tilesSettled) {
+			// stato della libreria dei tile: la radice è arrivata e non c'è niente in coda, in arrivo o in lettura
+			const { root, stats } = buildings as unknown as { root: unknown; stats: { downloading: number; parsing: number; queued?: number } };
+			const busy = !root || stats.downloading + stats.parsing + (stats.queued ?? 0) > 0 || buildingLod.pendingWalls > 0 || facades.pending;
+			quietFrames = busy ? 0 : quietFrames + 1;
+			if (quietFrames > 3) {
+				tilesSettled();
+				tilesSettled = null;
+			}
+		}
 		const changed = atmosphere.update(dt, model.animatedMeshes);
 		lake?.update(dt, changed);
 		const here = frame.toLV95(camera.position.x, camera.position.z);
 		camera.getWorldDirection(view);
 		ortho.update(dt, here.e, here.n, view.x, -view.z, height);
-		composer.render(dt);
+		// il riflesso del lago prima della scena, non a metà
+		lake?.reflect(renderer, scene, camera);
+		post.render();
+		resolution.end(performance.now() - began, changed);
 		if (!firstFrame) {
 			firstFrame = true;
 			performance.mark('primo-frame');
@@ -437,6 +462,26 @@ async function main() {
 	renderer.setAnimationLoop(frameLoop);
 	// in sviluppo: permette di far avanzare i frame a mano (una scheda nascosta ne riceve uno al secondo)
 	if (import.meta.env.DEV) Object.assign((window as unknown as { app: object }).app, { frameLoop });
+
+	// La scena gira già, dietro la schermata di avvio, e si mostra quando attorno alla camera c'è tutto:
+	// il fondale degli edifici, gli alberi a portata, i tile completi dei dintorni con le loro finestre.
+	// Così il primo sguardo è sulla città intera, non su un terreno che si riempie.
+	const marked = (name: string, promise: Promise<void>) => promise.then(() => void performance.mark(name));
+	await Promise.race([
+		Promise.all([
+			marked('fondale', backdrop.whenSettled()),
+			marked('alberi', trees.whenSettled()),
+			marked('tile-vicini', new Promise<void>((resolve) => (tilesSettled = resolve))),
+		]),
+		new Promise((resolve) => setTimeout(resolve, SETTLE_MAX_MS)),
+	]);
+	tilesSettled = null;
+	revealed = true;
+	backdrop.reveal();
+	trees.reveal();
+	resolution.start();
+	loading.classList.add('done');
+	performance.mark('pronta');
 }
 
 let flashTimer = 0;

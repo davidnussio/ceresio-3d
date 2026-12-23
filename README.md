@@ -24,8 +24,8 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
   versione leggera con un quarto dei pixel per lato) e 1024 px per ogni km², caricati solo attorno alla camera; più i tile WMTS a
   50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
-- **Edifici**: swissBUILDINGS3D come 3D Tiles da `3d.geo.admin.ch`, caricati in streaming, con tetti presi dalla foto aerea e facciate con finestre
-- **Alberi**: posizione e altezza dal tileset swisstopo della vegetazione, chiome colorate con l'ortofoto
+- **Edifici**: swissBUILDINGS3D. Tutta l'area sta nel fondale preparato con i dati (edifici semplificati, pronti dal primo frame); da vicino arrivano in streaming i 3D Tiles completi da `3d.geo.admin.ch`, con tetti presi dalla foto aerea e facciate con finestre
+- **Alberi**: posizione e altezza dal tileset swisstopo della vegetazione, anche questi nel fondale; chiome colorate con l'ortofoto
 - **Luce**: sole con ombre a cascata, cielo con nuvole, luce ambiente dal cielo e foschia che si dirada con la quota
 - **Minimappa**: ortofoto con posizione, cono di vista e toponimi swissNAMES3D, in basso a destra
 - **Lago**: superficie d'acqua con riflessi in tempo reale, increspature animate e riflesso del sole
@@ -35,17 +35,21 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi e griglia REFRAME (30–50 MB per città in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi, griglia REFRAME e fondale (40–60 MB per città in public/data)
 pnpm dev
 ```
 
 `pnpm prepare-data bellinzona` prepara una sola città, `pnpm prepare-data -- --force` rigenera tutto.
 Aree, passo della griglia e risoluzione dell'ortofoto sono in cima a `scripts/prepare-data.mjs`.
+Serve Node 24 o più recente: lo script del fondale importa `src/geo.ts` così com'è, perché i conti di
+geodesia siano gli stessi della pagina. I tile swisstopo scaricati per il fondale (circa 160 MB per le
+due città) restano in `.cache`.
 
 ## Pubblicazione su GitHub Pages
 
 `.github/workflows/pages.yml` pubblica il sito a ogni push su `main`: scarica i dati swisstopo (in cache tra un
-deploy e l'altro), esegue `pnpm build` e carica `dist` su Pages. La build usa percorsi relativi (`--base ./`),
+deploy e l'altro, finché non cambiano `scripts/prepare-data.mjs` e `scripts/backdrop.mjs`), esegue `pnpm build`
+e carica `dist` su Pages. La build usa percorsi relativi (`--base ./`),
 quindi funziona con qualsiasi nome di repository. Nelle impostazioni del repository, sotto Pages, la sorgente
 deve essere "GitHub Actions". Per provare la build in locale sotto un sottopercorso come su Pages:
 
@@ -134,8 +138,23 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, link a questo punto, percorso, edifici, modello .glb, luce e meteo, altra città, info sì / no, aiuto |
 | Tocco sulla minimappa | la allarga; pizzica per lo zoom, trascina per spostarla, un tocco porta in quel punto, un tocco fuori la chiude |
 
-Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci). Sui dispositivi touch la
-scena usa al massimo 1.5 pixel per punto e ombre a 1024 px, per GPU e batteria.
+Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci).
+
+Su un telefono a pesare è la geometria, non i pixel: sul Pixel 10 Pro (PowerVR) gli fps sono gli stessi a
+densità 0.75 e 1.5, e cambiano con il numero di vertici per frame. Per questo sui dispositivi touch:
+
+| | Touch | Altrove |
+| --- | --- | --- |
+| Pixel per punto, al massimo | 1.5 | 2 |
+| Ombre | 1024 px; in movimento le cascate si ridisegnano ogni 1, 2, 4 e 8 frame | 2048 px; ogni 1, 1, 2 e 4 frame |
+| Alberi | fino a 1.5 km, fanno ombra entro 150 m | fino a 2.2 km, fanno ombra entro 790 m |
+| Livello a 1 m del fondale | entro 1.3 km | entro 2 km |
+| Errore del terreno | 3 pixel | 2 pixel |
+| Riflesso del lago | 512 px, in movimento al più 25 volte al secondo | 1024 px, a ogni frame |
+| Elementi di facciata | entro 80 m | entro 130 m |
+
+Sul Pixel 10 Pro, da Lugano centro: 60 fps a camera ferma (prima del fondale 32), 47 ruotando (prima 23),
+45 in volo. Si prova con `adb reverse tcp:5173 tcp:5173` e la pagina di sviluppo aperta in Chrome.
 
 In volo la velocità segue l'altezza dal suolo: vale quella di base a 150 m, scende fino a un ottavo vicino a
 terra e sale fino al triplo in quota. Si parte dolcemente e ci si ferma in fretta. La rotella e il trackpad
@@ -165,36 +184,74 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   secondi senza essere mostrate; i buffer hanno normali e uv a 16 bit e non tengono una copia fuori dalla
   GPU. L'ortofoto di un km² si carica solo entro la distanza a cui un suo pixel ne copre più di uno a
   schermo (circa 2–3 km su un monitor, meno su un telefono): oltre basta la vista d'insieme. `index.html`
-  chiede `meta.json` e `terrain.dem` prima ancora che arrivi il codice della pagina. Degli edifici resta
-  sulla GPU solo il livello mostrato: quello completo la lascia dopo 10 secondi nascosto (i dati
-  restano in memoria per le collisioni e three.js li rimanda quando serve), quelli ridotti non tengono
+  chiede `meta.json` e `terrain.dem` prima ancora che arrivi il codice della pagina. Un tile completo di
+  edifici lascia la GPU dopo 10 secondi nascosto (i dati
+  restano in memoria per le collisioni e three.js li rimanda quando serve), il fondale non tiene
   copie fuori dalla GPU. A Lugano dal punto di partenza le geometrie sulla GPU passano così da circa
   350 a 70 MB e le ortofoto dei km² da 300 a 130 MB.
-- Livelli di dettaglio degli edifici (`src/buildingLod.ts`): il tileset swisstopo contiene solo foglie a
-  dettaglio pieno, quindi le versioni ridotte si generano nel browser con meshoptimizer. Per ogni tile tetti e
-  muri sono uniti in un solo mesh (metà delle draw call); oltre 700 m si usa una versione con errore massimo
-  di 1 m, oltre 2 km di 4 m (circa un pixel a quelle distanze), oltre 7 km il tile è nascosto. Le versioni
-  ridotte si costruiscono solo quando servono, con un budget di 5 ms per frame. Dal Monte Brè gli edifici
-  passano da 2.5 a 0.37 milioni di triangoli. La collisione usa sempre il mesh completo.
-- 3D Tiles (`src/tiles.ts`): edifici e alberi usano lo stesso `TilesRenderer` preparato, con un solo decoder
-  Draco per tutti e due, i plugin per i glTF con metadati e per la suddivisione implicita di 3D Tiles 1.1, e
-  `UpdateOnChangePlugin`: a camera ferma e senza tile nuovi l'albero dei tile non si attraversa (da circa 1 ms
-  per frame a zero). Il tileset degli edifici è 1.1 solo nel file radice, che rimanda a tileset 1.0: la
-  libreria avvisa per ogni tileset 1.1, qui l'avviso esce solo se il file usa qualcosa che non si sa leggere
-  (un'estensione obbligatoria sconosciuta, più contenuti per tile) e dice che cosa.
+- Edifici vicini (`src/buildingLod.ts`, `src/buildings.ts`): entro 700 m si vede il tile swisstopo completo.
+  Per ogni tile tetti e muri sono uniti in un solo mesh (metà delle draw call). I tile si scaricano entro
+  900 m dalla camera, ed entro 450 m anche alle spalle: girandosi la città vicina è già completa. Oltre i
+  700 m vale il fondale (vedi «Fondale»). La collisione usa sempre il mesh completo.
+- 3D Tiles (`src/tiles.ts`): un `TilesRenderer` con decoder Draco, i plugin per i glTF con metadati e per la
+  suddivisione implicita di 3D Tiles 1.1, e `UpdateOnChangePlugin`: a camera ferma e senza tile nuovi l'albero
+  dei tile non si attraversa. Il tileset degli edifici ha solo foglie a dettaglio pieno, quindi a decidere che
+  cosa caricare è la distanza dalla camera, non l'errore dei nodi. Il tileset è 1.1 solo nel file radice, che
+  rimanda a tileset 1.0: la libreria avvisa per ogni tileset 1.1, qui l'avviso esce solo se il file usa
+  qualcosa che non si sa leggere (un'estensione obbligatoria sconosciuta, più contenuti per tile) e dice che cosa.
 - Il lago (solo dove la città ne ha uno, `lakeLevel` in `src/cities.ts`) è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
   rive partono da circa 271.2 m, quindi il terreno nasconde l'acqua da solo senza maschera. La griglia
   segue la curvatura terrestre e le increspature si attenuano con la distanza per evitare ripetizioni.
-  Nel riflesso entrano gli edifici entro 600 m e gli alberi entro 500 m. A vista ferma e scena stabile,
-  il lago riutilizza il riflesso per circa 1/12 di secondo. Le onde continuano a muoversi a ogni frame.
+  Nel riflesso entrano gli edifici entro 600 m e gli alberi entro 500 m. Il riflesso si disegna prima della
+  scena, non a metà (vedi «Resa finale»). A vista ferma e scena stabile, il lago lo riutilizza per circa
+  1/12 di secondo. Le onde continuano a muoversi a ogni frame.
 
 Dati © swisstopo.
+
+## Fondale
+
+I tileset swisstopo di edifici e alberi hanno un solo livello di dettaglio: caricati così, la scena parte
+vuota e si riempie a pezzi, e girando la camera compaiono dal nulla prima i blocchi e poi i dettagli. Il
+fondale toglie il «dal nulla»: `scripts/backdrop.mjs`, dentro `pnpm prepare-data`, scarica una volta tutti i
+tile dell'area (a Lugano 4015 di edifici e 1373 di alberi) e ne ricava, per km²:
+
+| File | Contenuto | Lugano | Quando si carica |
+| --- | --- | --- | --- |
+| `buildings/far-<E>_<N>.bin` | edifici con errore massimo di 4 m | 560 mila triangoli, 2.0 MB | tutti all'avvio, dal più vicino |
+| `buildings/mid-<E>_<N>.bin` | gli stessi con errore massimo di 1 m | 2.4 milioni di triangoli, 6.7 MB | i km² entro 2.6 km dalla camera |
+| `trees/<E>_<N>.bin` | posizione e altezza di ogni albero, tre byte l'uno | 529 mila alberi, 1.6 MB | i km² a portata degli alberi |
+
+Più `buildings/index.json` e `trees/index.json` con l'elenco. I tile completi sono 9 milioni di triangoli.
+
+La pagina (`src/backdrop.ts`) mostra il livello a 4 m oltre i 2 km, quello a 1 m tra 700 m e 2 km, e il tile
+completo in streaming entro 700 m (su smartphone e tablet il livello a 1 m si ferma a 1.3 km). Ogni soglia sta dove l'errore del livello vale circa un pixel, e ogni
+passaggio sostituisce un edificio che si vede già. Dentro un km² i triangoli sono raggruppati per tile, in
+ordine di posizione: quando arriva il tile completo il suo intervallo si salta, e il resto del km² si
+disegna in poche chiamate. Un vertice sono sei numeri a 16 bit (posizione, base e altezza dell'edificio,
+numero dell'intonaco), compressi con meshoptimizer e gzip.
+
+Perché un edificio lontano abbia lo stesso intonaco che avrà da vicino, lo script rifà i conti della pagina:
+stesso decoder Draco (quello di three.js), stessa geodesia (`src/geo.ts`), stesso numero casuale per edificio.
+Il confronto dalla console in sviluppo: le sfere dei tile veri e quelle del fondale differiscono di millimetri.
+
+All'avvio la scena gira dietro la schermata di caricamento e si mostra quando attorno alla camera c'è tutto:
+fondale, alberi a portata, tile completi dei dintorni con le loro finestre (al massimo 8 secondi di attesa).
+Un km² del livello a 4 m arrivato dopo, su una connessione lenta, sale dal terreno invece di comparire.
+
+Se swisstopo pubblica una versione nuova degli edifici il fondale resta quello preparato finché non lo si
+rigenera: i tile si riconoscono dal loro indirizzo senza la data, quindi continuano a corrispondere; un
+edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutto.
 
 ## Resa fotorealistica
 
 - **Sole e ombre** (`src/atmosphere.ts`): il sole sta a sud-est, dove stava durante il volo dell'ortofoto, così le
   ombre calcolate cadono dalla stessa parte di quelle già presenti nella foto. Le ombre usano quattro cascate
   (70 m, 280 m, 1.1 km e 5.2 km dalla camera). In movimento le due più lontane si ridisegnano a turno.
+  Il terreno che si vede non proietta ombre: ogni cascata dovrebbe ridisegnare interi km² al dettaglio
+  scelto per la camera. Le proietta una copia a 20 m di passo (5 mila triangoli per km²) con ogni nodo alla
+  quota più bassa dei dintorni: sta sempre sotto il terreno vero, quindi non mette in ombra quello che è al
+  sole; l'ombra di una collina comincia qualche metro dopo e un muretto non ne fa. Del fondale fa ombra solo
+  il livello a 1 m.
   A vista ferma le mappe restano in memoria e si aggiornano quando cambiano luce, geometria o visibilità.
   Per i modelli animati si aggiornano le cascate in cui possono proiettare un’ombra.
 - **Luce e meteo** (`src/atmospherePanel.ts`, tasto L): ora del giorno e mese spostano il sole sul suo percorso
@@ -251,22 +308,57 @@ Dati © swisstopo.
     tetto, portati dove la foto li disegna) con il colore del suolo letto attorno all'edificio. Si vede accanto
     agli edifici alti e sotto i tetti che sporgono dai muri, come i portici; il resto sta dentro i muri.
 
-  Vale solo sul livello di dettaglio completo e sfuma tra 420 e 620 m, prima del cambio di livello. Il calcolo
+  Vale solo sui tile completi e sfuma tra 420 e 620 m, prima che a 700 m subentri il fondale. Il calcolo
   occupa qualche decina di ms per tile, un tile alla volta e a fette di pochi ms. La lastra ha un colore
   solo per edificio e non segue i gradini del terreno più piccoli di qualche metro. Per confrontare, dalla console in sviluppo:
   `app.buildingLod.wallTint.value = 0`.
-- **Alberi** (`src/trees.ts`): del tileset swisstopo si tengono solo posizione e altezza di ogni albero. Le chiome
-  sono masse a bozzi con tre livelli di dettaglio, colorate con l'ortofoto nel punto in cui sta l'albero: dall'alto
-  il bosco resta quello della foto, di lato acquista volume e ombre. Entro 700 m dalle masse escono ciuffi di
-  foglie (quadrati con una texture ritagliata, generata all'avvio) che rompono il profilo; il bordo resta morbido
-  grazie all'MSAA. Si vedono fino a 2.2 km. Entro 130 m l'albero è quello modellato in Blender: tronco un po'
-  storto con quattro rami, sei masse di fogliame e 110 ciuffi (836 triangoli); se il file non arriva restano
-  gli alberi generati. Il tronco ha striature verticali e si scurisce verso il terreno.
-- **Resa finale**: la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui riflessi del sole e
-  tone mapping ACES. L’alone usa la risoluzione CSS anche su schermi ad alta densità e si disattiva
-  quando manca il supporto HDR. Il buffer di profondità è quello standard (piano vicino a 30 cm): quello logaritmico
-  impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo il fondale del lago, che sta 25 cm
-  sotto l'acqua, nel modello è abbassato di 40 m.
+- **Alberi** (`src/trees.ts`): del tileset swisstopo si tengono solo posizione e altezza di ogni albero, lette
+  dal fondale. Le chiome sono masse a bozzi con tre livelli di dettaglio, colorate con l'ortofoto nel punto in
+  cui sta l'albero: dall'alto il bosco resta quello della foto, di lato acquista volume e ombre. Entro 700 m
+  dalle masse escono ciuffi di foglie (quadrati con una texture ritagliata, generata all'avvio) che rompono il
+  profilo; il bordo resta morbido grazie all'MSAA. Entro 130 m l'albero è quello modellato in Blender: tronco
+  un po' storto con quattro rami, sei masse di fogliame e 110 ciuffi (836 triangoli); se il file non arriva
+  restano gli alberi generati. Il tronco ha striature verticali e si scurisce verso il terreno.
+  Si vedono fino a 2.2 km, e niente compare di colpo. Verso la fine della portata ogni albero cala nel
+  terreno, e ognuno ha una portata un po' diversa: il bosco lontano si dirada invece di finire su una linea.
+  Il livello di dettaglio lo sceglie lo shader albero per albero, dalla sua distanza: prima compare il
+  livello nuovo, a poco a poco, poi se ne va il vecchio. Gli alberi stanno in zolle di 250 m, una chiamata
+  di disegno per livello.
+  Degli alberi costano i vertici: da Lugano centro sono 50 mila alberi, dodici volte quelli che il tileset
+  caricava prima. Le geometrie generate sono indicizzate (12 vertici per l'albero lontano invece di 60, 126
+  invece di 384 per quello medio), l'albero di Blender si disegna a riquadri di 62 m invece che a zolle,
+  così passano dallo shader solo gli alberi davvero vicini, e il livello lontano è opaco, senza ritaglio.
+- **Resa finale** (`src/post.ts`): la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui
+  riflessi del sole e tone mapping ACES, sommati nell'ultimo passaggio. Il buffer con MSAA si scrive una
+  volta sola: l'`EffectComposer` di three.js ci tornava sopra per aggiungere l'alone, e su una scheda grafica
+  che lavora a riquadri (Apple, telefoni) riaprire un buffer multicampione vuol dire ricaricarlo per intero.
+  Per lo stesso motivo il riflesso del lago si disegna prima della scena. L'alone parte da metà della
+  risoluzione CSS e manca dove non c'è il supporto HDR. Il buffer di profondità è quello standard (piano
+  vicino a 30 cm): quello logaritmico impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo
+  il fondale del lago, che sta 25 cm sotto l'acqua, nel modello è abbassato di 40 m.
+- **Ordine di disegno**: edifici vicini, alberi, fondale, lago, terreno, cielo. Ogni pixel coperto da un
+  edificio o da un albero risparmia lo shader del terreno, e quello del cielo, con le nuvole, si esegue solo
+  dove il cielo si vede. Le finestre ad alta risoluzione dell'ortofoto si leggono solo dentro il loro
+  riquadro, e l'ombra solo sulle superfici che guardano il sole.
+- **Risoluzione adattiva** (`src/resolution.ts`): buona parte della scena costa per pixel. Se la scheda
+  grafica non tiene 55 frame al secondo si disegnano meno pixel per punto dello schermo, a scatti di un quarto
+  (da 2 fino a 1 su uno schermo Retina), e si risale quando c'è margine. Su uno schermo più veloce di 60 Hz
+  non si toglie nitidezza per andare oltre. Uno scatto in giù che toglie meno dell'8 % del tempo per frame si
+  annulla, e per un po' non si riprova: vuol dire che il limite non sono i pixel. Sull'M4 Pro della tabella
+  qui sotto ogni scatto rende il 4–5 %, quindi la densità resta piena; dove a pesare sono i pixel (schede
+  integrate, telefoni) scende. Il margine per risalire si legge dal tempo della scheda grafica dove il
+  browser lo dà (`EXT_disjoint_timer_query_webgl2`), altrimenti si prova. Per fermarla, dalla console in
+  sviluppo: `app.resolution.lock(2)`; `app.resolution.lock()` la riprende.
+
+  Su un M4 Pro, finestra di 1600 × 1000 punti a densità 2 (6.4 milioni di pixel), da Lugano centro:
+
+  | | Prima del fondale | Ora |
+  | --- | --- | --- |
+  | A camera ferma | 42 fps | 72 fps |
+  | Ruotando | 36 fps | 53 fps |
+  | Codice per frame, ruotando | 9.2 ms | 2.4 ms |
+  | Chiamate di disegno, ruotando | 1326 | 719 |
+  | Scena completa dopo il caricamento | 3.1 s, riempiendosi a vista | 1.6–2 s, già completa |
 
 ## Modelli fatti in Blender
 

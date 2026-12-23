@@ -1,6 +1,6 @@
 # Pubblica il sito su GitHub Pages a ogni push su main (o a mano dalla scheda Actions).
 # I dati swisstopo non sono nel repository: si scaricano qui e restano in cache tra un
-# deploy e l'altro, finché non cambia lo script che li prepara.
+# deploy e l'altro, finché non cambiano gli script che li preparano.
 name: GitHub Pages
 
 on:
@@ -35,7 +35,7 @@ jobs:
           path: |
             .cache
             public/data
-          key: swisstopo-${{ hashFiles('scripts/prepare-data.mjs') }}
+          key: swisstopo-${{ hashFiles('scripts/prepare-data.mjs', 'scripts/backdrop.mjs') }}
       - run: pnpm prepare-data
       - run: pnpm build
       - uses: actions/configure-pages@v6

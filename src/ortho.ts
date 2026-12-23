@@ -118,15 +118,21 @@ ${LEVELS.map((_, i) => `uniform sampler2D uClip${i};`).join('\n')}
 uniform vec4 uClipUv[${LEVELS.length}];
 uniform vec4 uClipWin[${LEVELS.length}];
 
+// Le finestre coprono poche centinaia di metri attorno alla camera: fuori, cioè per quasi tutti i pixel
+// di una vista dall'alto, le due letture per livello si saltano. Sul bordo della finestra il peso è già
+// zero, quindi lì non conta che dentro un ramo la GPU scelga male il livello di mipmap.
 vec3 orthoDetail( vec3 base, vec2 lv, float bias ) {
 	vec3 c = base;
 	${LEVELS.map(
 		(_, i) => /* glsl */ `{
 		vec4 w = uClipWin[${i}];
 		vec2 d = abs( lv - w.xy ) / w.z;
-		vec2 uv = lv * uClipUv[${i}].xy + uClipUv[${i}].zw;
-		float m = w.w * ( 1.0 - smoothstep( 0.72, 0.94, max( d.x, d.y ) ) ) * smoothstep( 0.5, 1.0, texture2D( uValid, uv ).${'rgba'[i]} );
-		c = mix( c, texture2D( uClip${i}, uv, bias ).rgb, m );
+		float edge = max( d.x, d.y );
+		if ( w.w > 0.0 && edge < 0.94 ) {
+			vec2 uv = lv * uClipUv[${i}].xy + uClipUv[${i}].zw;
+			float m = w.w * ( 1.0 - smoothstep( 0.72, 0.94, edge ) ) * smoothstep( 0.5, 1.0, texture2D( uValid, uv ).${'rgba'[i]} );
+			c = mix( c, texture2D( uClip${i}, uv, bias ).rgb, m );
+		}
 	}`,
 	).join('\n\t')}
 	return c;

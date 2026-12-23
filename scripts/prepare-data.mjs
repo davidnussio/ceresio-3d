@@ -4,6 +4,8 @@
 //                                   (tutta l'area in un'immagine sola, a 2 e a 8 m/px circa)
 //   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in meta.json
 //   - swissNAMES3D (toponimi)     -> names.json
+//   - swissBUILDINGS3D e vegetazione (3D Tiles) -> buildings/ e trees/: il fondale, cioè edifici
+//                                   semplificati e alberi di tutta l'area (scripts/backdrop.mjs)
 // più i decoder Draco di three.js in public/draco (servono per gli edifici 3D).
 //
 // Uso: node scripts/prepare-data.mjs [--force] [lugano bellinzona …]   (senza nomi: tutte)
@@ -11,6 +13,7 @@
 import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { fromArrayBuffer } from 'geotiff';
+import { BACKDROP_FORMAT, buildBackdrop } from './backdrop.mjs';
 
 // Area di ogni città in LV95 (EPSG:2056), allineata al chilometro.
 // Il resto della configurazione (lago, luoghi) è in src/cities.ts.
@@ -420,9 +423,9 @@ for (const id of chosen.length ? chosen : Object.keys(CITIES)) {
 	const geo = await buildGeoGrid();
 	await buildNames(cols, heights);
 
-	await writeFile(
-		`${OUT}/meta.json`,
-		JSON.stringify({ area: AREA, step: STEP, cols, rows, terrain, orthoPx: ORTHO_PX, overviewPx, geo }, null, '\t'),
-	);
+	const meta = { area: AREA, step: STEP, cols, rows, terrain, orthoPx: ORTHO_PX, overviewPx, geo, backdrop: BACKDROP_FORMAT };
+	await buildBackdrop({ meta, heights, out: OUT, cache: CACHE, force: FORCE, fetchRetry, pool });
+
+	await writeFile(`${OUT}/meta.json`, JSON.stringify(meta, null, '\t'));
 	console.log(`fatto: ${OUT}/meta.json`);
 }

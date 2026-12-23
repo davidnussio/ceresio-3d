@@ -1,13 +1,18 @@
 import {
 	BufferAttribute,
 	BufferGeometry,
+	type Camera,
 	Color,
 	DataTexture,
+	Frustum,
 	LinearMipmapLinearFilter,
 	LinearFilter,
+	Matrix4,
 	RepeatWrapping,
 	RGBAFormat,
+	type Scene,
 	Vector3,
+	type WebGLRenderer,
 } from 'three';
 import { Water } from 'three/examples/jsm/objects/Water.js';
 import type { GeoFrame } from './geo';
@@ -76,6 +81,8 @@ export function createLake(
 	wrapReflection?: (render: () => void) => void,
 	/** Lato in pixel dell'immagine riflessa: le onde la deformano, sui telefoni ne basta metà. */
 	reflectionSize = 1024,
+	/** Secondi tra un riflesso e il successivo mentre la vista cambia: 0 = a ogni frame; sui telefoni uno sì e uno no. */
+	minInterval = 0,
 ) {
 	const { area } = frame.meta;
 	const SPACING = 100;
@@ -147,23 +154,36 @@ export function createLake(
 					vec3 albedo = mix( deep * getShadowMask(), reflectionSample + specularLight, reflectance );`,
 	);
 
-	// A vista ferma le onde continuano a muoversi nello shader. Solo l'immagine
-	// riflessa (nuvole e dati in arrivo) può essere riutilizzata per qualche frame.
+	// Il riflesso si disegna prima della scena, non a metà. `Water` lo farebbe nel momento in cui sta per
+	// disegnare il lago, interrompendo il passaggio principale: su una scheda grafica che lavora a riquadri
+	// (Apple, telefoni) vuol dire salvare e ricaricare per intero il buffer MSAA della scena.
+	// A vista ferma le onde continuano a muoversi nello shader: solo l'immagine riflessa (nuvole e dati
+	// in arrivo) si riusa per qualche frame.
 	let elapsed = Infinity;
-	if (wrapReflection) {
-		const renderReflection = water.onBeforeRender.bind(water);
-		water.onBeforeRender = (...args) => {
-			if (elapsed < 1 / 12) return;
-			elapsed = 0;
-			wrapReflection(() => renderReflection(...args));
-		};
-	}
+	let stale = true; // la vista è cambiata dall'ultimo riflesso
+	const renderReflection = water.onBeforeRender.bind(water) as unknown as (renderer: WebGLRenderer, scene: Scene, camera: Camera) => void;
+	water.onBeforeRender = () => {};
+	const frustum = new Frustum();
+	const projection = new Matrix4();
 
 	return {
 		mesh: water,
 		update(dt: number, changed: boolean) {
-			elapsed = changed ? Infinity : elapsed + dt;
+			elapsed += dt;
+			stale ||= changed;
 			u.time.value += dt * 0.6;
+		},
+		/** Aggiorna l'immagine riflessa, se il lago è nell'inquadratura. Da chiamare prima di disegnare la scena. */
+		reflect(renderer: WebGLRenderer, scene: Scene, camera: Camera) {
+			if (!water.visible || elapsed < (stale ? minInterval : 1 / 12)) return;
+			water.updateWorldMatrix(true, false);
+			frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+			if (!frustum.intersectsObject(water)) return;
+			elapsed = 0;
+			stale = false;
+			const render = () => renderReflection(renderer, scene, camera);
+			if (wrapReflection) wrapReflection(render);
+			else render();
 		},
 	};
 }

@@ -62,6 +62,12 @@ const MAX_ADAPT = 2.7;
 
 /** Fine di ogni cascata di ombre, in metri dalla camera. */
 const CASCADES = [70, 280, 1100, 5200];
+/**
+ * Mentre la vista cambia, ogni quanti frame si ridisegna ogni cascata e in quale frame del giro: le lontane
+ * a turno. Su smartphone e tablet (`slowShadows`) a turno anche la seconda, e tutte più di rado.
+ */
+const CADENCE = [[1, 0], [1, 0], [2, 0], [4, 1]];
+const CADENCE_SLOW = [[1, 0], [2, 0], [4, 1], [8, 3]];
 const SHADOW_MAP = 2048; // px per cascata; sui dispositivi touch la metà
 const LIGHT_FAR = 14000;
 
@@ -133,7 +139,8 @@ const CSM_FADE = '#if defined( USE_SHADOWMAP ) && defined( CSM_FADE )';
 const CASCADES_IN_PLACE = /* glsl */ `#if defined( USE_SHADOWMAP ) && defined( CSM_FADE ) && defined( SHADOWMAP_TYPE_PCF ) && NUM_DIR_LIGHT_SHADOWS > 0
 		getDirectionalLightInfo( directionalLights[ 0 ], directLight );
 		float csmShadow = 1.0;
-		if ( receiveShadow ) {
+		// una superficie che non guarda il sole non riceve luce diretta: lì l'ombra non si legge
+		if ( receiveShadow && dot( geometryNormal, directLight.direction ) > 0.0 ) {
 			csmShadow = 0.0;
 			float csmPhi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
 			vec2 csmCascade;
@@ -307,8 +314,9 @@ export function createAtmosphere(
 	camera: PerspectiveCamera,
 	renderer: WebGLRenderer,
 	/** baseLevel: quota del fondovalle (lago a Lugano), dove la foschia ha la densità piena. */
-	{ shadowMapSize = SHADOW_MAP, baseLevel = 270 } = {},
+	{ shadowMapSize = SHADOW_MAP, baseLevel = 270, slowShadows = false } = {},
 ) {
+	const cadence = slowShadows ? CADENCE_SLOW : CADENCE;
 	const settings: AtmosphereSettings = { ...DEFAULT_SETTINGS };
 	const exposure = renderer.toneMappingExposure;
 
@@ -323,6 +331,8 @@ export function createAtmosphere(
 	// ---- cielo visibile
 	const sky = makeSky();
 	sky.scale.setScalar(50000);
+	// per ultimo: lo shader del cielo, con le nuvole, si esegue solo sui pixel che nient'altro ha coperto
+	sky.renderOrder = 10;
 	scene.add(sky);
 
 	// ---- cielo senza disco solare né nuvole: luce ambiente e colore della foschia
@@ -583,7 +593,7 @@ export function createAtmosphere(
 				lastView.copy(camera.matrixWorld);
 				csm.update();
 			}
-			// In movimento le due cascate lontane si alternano. Dopo l'ultima variazione
+			// In movimento le cascate lontane si alternano (vedi CADENCE). Dopo l'ultima variazione
 			// si completa anche il loro aggiornamento prima di riusare tutte le mappe.
 			frame++;
 			for (let i = 0; i < csm.lights.length; i++) {
@@ -593,7 +603,7 @@ export function createAtmosphere(
 				const casts = animated?.some((m) => !m.frustumCulled || m.intersectsFrustum(frustum)) ?? false;
 				if (changed || casts || hadCaster[i]) pending[i] = true;
 				hadCaster[i] = casts;
-				const due = i < 2 || (i === 2 ? frame % 2 === 0 : frame % 4 === 1);
+				const due = frame % cadence[i][0] === cadence[i][1];
 				if (pending[i] && (reset || due)) {
 					shadow.needsUpdate = true;
 					pending[i] = false;
