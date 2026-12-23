@@ -1,6 +1,5 @@
 import type { TilesRenderer } from '3d-tiles-renderer';
 import {
-	type BufferAttribute,
 	type BufferGeometry,
 	Group,
 	InstancedBufferAttribute,
@@ -9,50 +8,72 @@ import {
 	MeshStandardMaterial,
 	type Object3D,
 	type Sphere,
-	Vector3,
+	type Vector3,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Lit } from './atmosphere';
-import { cellHash, FACADE, isBalcony, isShop, shutterColor, type TileLod } from './buildingLod';
+import type { TileLod } from './buildingLod';
 import modelsUrl from './models/facciata.glb?url';
+import { buildingKey, cellCenter, cellHash, cellKind, FACADE, hasShutters, isFree, isModern, isRich, shopColor, shutterColor, type Wall, wallPoint } from './walls';
 
 /**
- * Elementi di facciata veri sugli edifici vicini alla camera: cornici in pietra con il serramento,
- * persiane aperte o chiuse, porte-finestre e balconi con la ringhiera. I modelli sono fatti in
+ * Elementi veri sugli edifici vicini alla camera: cornici e davanzali, persiane, balconi, portoni,
+ * vetrine con le tende da sole, cornicioni, marcapiani, pluviali e comignoli. I modelli sono fatti in
  * Blender (scripts/blender/modelli.py) e ripetuti con InstancedMesh.
  *
- * Lo shader degli edifici (src/buildingLod.ts) dipinge sui muri una griglia di finestre. Qui si
- * ritrovano le stesse celle sulla geometria del tile, muro per muro, e in ogni cella che sta tutta
- * dentro il muro si posa l'elemento che lo shader ha dipinto: da lontano resta il disegno, da
- * vicino il disegno prende spessore, fa ombra e la ringhiera si vede contro il cielo.
+ * Lo shader degli edifici (src/buildingLod.ts) disegna sui muri le aperture, con la loro profondità.
+ * Qui, sulle stesse celle (src/walls.ts), si posa quello che dal muro sporge: da lontano resta il
+ * disegno, da vicino prende spessore, fa ombra e si vede contro il cielo.
  */
 const BUILD_WITHIN = 170; // m dal tile: entro questa distanza si preparano i suoi elementi
 const DROP_BEYOND = 330; // m dal tile: oltre, si liberano
 const SHOW_WITHIN = 130; // m dal gruppo di elementi: fin dove si vedono i balconi; il resto si ferma prima (PARTS.reach)
 const HYSTERESIS = 10; // m
-const PLANE_GAP = 0.08; // m: due triangoli sono dello stesso muro se i loro piani distano meno
-const VERTICAL = 0.2; // un muro ha la normale quasi orizzontale
-const SHUTTER_GAIN = 1.35; // le lamelle del modello sono più scure del colore pieno dipinto dallo shader
-
-const HW = ((FACADE.hi[0] - FACADE.lo[0]) * FACADE.cellW) / 2;
-const HH = ((FACADE.hi[1] - FACADE.lo[1]) * FACADE.cellH) / 2;
-const CENTER_Y = (FACADE.lo[1] + FACADE.hi[1]) / 2; // centro dell'apertura, in frazione della cella
+const CHUNK = 60; // m: gli elementi di un tile si dividono in riquadri, ognuno si mostra e si scarta per conto suo
+const SHUTTER_GAIN = 1.3; // le stecche del modello sono più scure del colore pieno dipinto dallo shader
+const CORNICE_W = 1.4; // m: larghezza del tratto di cornicione modellato
+const CORNICE_DEPTH = 0.39;
+const BAND_DEPTH = 0.08; // sporgenza del marcapiano
+const FLOWERS = [
+	[0.62, 0.02, 0.03],
+	[0.68, 0.1, 0.26],
+	[0.72, 0.62, 0.6],
+] as const;
+const PARAPETS = [
+	[0.6, 0.57, 0.5],
+	[0.42, 0.42, 0.41],
+	[0.5, 0.38, 0.24],
+	[0.66, 0.65, 0.62],
+] as const;
 
 /**
- * Elementi del file dei modelli: quanto muro libero serve attorno al centro dell'apertura (m) e fin
- * dove si mostrano, in frazione della portata. Una cornice larga dieci centimetri a 85 m è già sotto
- * il pixel, un balcone si nota fino a 130: fermare prima gli elementi piccoli dimezza i triangoli.
+ * Elementi del file dei modelli: se fanno ombra e fin dove si mostrano, in frazione della portata. Una
+ * cornice larga dieci centimetri a 85 m è già sotto il pixel, un balcone si nota fino a 130: fermare
+ * prima gli elementi piccoli dimezza i triangoli. L'ombra di quelli piccoli la calcola lo shader dei muri.
  */
 const PARTS = {
-	finestra: { left: HW + 0.2, down: HH + 0.1, up: HH + 0.2, shadow: false, reach: 0.65 },
-	porta: { left: HW + 0.2, down: CENTER_Y * FACADE.cellH - 0.02, up: HH + 0.2, shadow: false, reach: 0.65 },
-	persiane: { left: HW + 0.72, down: HH, up: HH, shadow: false, reach: 0.85 },
-	'persiane-chiuse': { left: HW, down: HH, up: HH, shadow: false, reach: 0.65 },
-	balcone: { left: 1.3, down: CENTER_Y * FACADE.cellH + 0.45, up: 0, shadow: true, reach: 1 },
+	finestra: { shadow: false, reach: 0.6 },
+	'finestra-ricca': { shadow: false, reach: 0.6 },
+	porta: { shadow: false, reach: 0.6 },
+	persiane: { shadow: false, reach: 0.8 },
+	'persiane-porta': { shadow: false, reach: 0.8 },
+	'persiane-chiuse': { shadow: false, reach: 0.6 },
+	balcone: { shadow: true, reach: 1 },
+	'balcone-moderno': { shadow: true, reach: 1 },
+	portone: { shadow: false, reach: 0.8 },
+	vetrina: { shadow: false, reach: 0.8 },
+	tenda: { shadow: true, reach: 1 },
+	fioriera: { shadow: false, reach: 0.4 },
+	cornicione: { shadow: false, reach: 0.9 },
+	marcapiano: { shadow: false, reach: 0.8 },
+	pluviale: { shadow: false, reach: 0.6 },
+	comignolo: { shadow: true, reach: 1.2 },
 } as const;
 type Part = keyof typeof PARTS;
 const PART_NAMES = Object.keys(PARTS) as Part[];
-const TINTED: ReadonlySet<Part> = new Set<Part>(['persiane', 'persiane-chiuse']);
+/** Elementi con parti colorate dall'istanza: nei modelli le segna l'alfa del vertice. */
+const TINTED: ReadonlySet<Part> = new Set<Part>(['persiane', 'persiane-porta', 'persiane-chiuse', 'balcone-moderno', 'vetrina', 'tenda', 'fioriera']);
+const FLOATS = 19; // per istanza: matrice e colore
 
 interface Chunk {
 	meshes: { mesh: InstancedMesh; reach: number }[];
@@ -61,17 +82,6 @@ interface Chunk {
 interface TileFacade {
 	chunks: Chunk[];
 	instances: number;
-}
-
-/** Un muro: triangoli complanari dello stesso edificio, nelle coordinate (lungo il muro, altezza sulla base). */
-interface Wall {
-	k: number;
-	height: number;
-	base: number;
-	ax: number; // direzione lungo il muro, in pianta (x, z): quella che usa lo shader
-	az: number;
-	d: number; // distanza del piano dall'origine lungo la normale
-	tris: number[]; // u, y per vertice
 }
 
 export class Facades {
@@ -90,8 +100,16 @@ export class Facades {
 		this.tiles = tiles;
 		this.range = range;
 		this.group.name = 'facades';
-		// un solo materiale: il colore sta nei vertici dei modelli, quello delle persiane nell'istanza
-		this.material = lit(new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 }), 'facade');
+		// un solo materiale: il colore sta nei vertici dei modelli; quello dell'istanza vale solo dove l'alfa è a 1
+		this.material = lit(new MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }), 'facade', (shader) => {
+			shader.vertexShader = shader.vertexShader.replace(
+				'#include <color_vertex>',
+				`vColor = color;
+#ifdef USE_INSTANCING_COLOR
+	vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, color.a );
+#endif`,
+			);
+		});
 		void this.load();
 		tiles.addEventListener('dispose-model', ({ scene }) => this.drop(scene));
 	}
@@ -108,7 +126,7 @@ export class Facades {
 			}
 			this.parts = parts;
 		} catch (err) {
-			// senza modelli restano le finestre dipinte dallo shader
+			// senza modelli restano le facciate disegnate dallo shader
 			console.warn('Elementi di facciata non caricati', err);
 		}
 	}
@@ -128,7 +146,7 @@ export class Facades {
 			const d = Math.max(0, sphere.center.distanceTo(cameraPos) - sphere.radius);
 			const tile = this.built.get(scene);
 			if (!tile) {
-				if (d < nextD) {
+				if (lod.walls && d < nextD) {
 					next = scene;
 					nextD = d;
 				}
@@ -169,75 +187,34 @@ export class Facades {
 	private build(scene: Object3D) {
 		const t0 = performance.now();
 		const lod = scene.userData.lod as TileLod;
-		const center = (scene.userData.sphere as Sphere).center;
-		const mesh = lod.meshes[0]!;
-		mesh.updateWorldMatrix(true, false); // un tile appena arrivato non è ancora stato disegnato
-
-		// quattro gruppi per tile, attorno al suo centro: ognuno si mostra e si scarta per conto suo
-		const lists: Record<Part, number[]>[] = Array.from({ length: 4 }, () => ({
-			finestra: [],
-			porta: [],
-			persiane: [],
-			'persiane-chiuse': [],
-			balcone: [],
-		}));
+		const lists = new Map<string, Partial<Record<Part, number[]>>>();
 		let instances = 0;
-		for (const wall of walls(mesh)) {
-			const { k, height, ax, az } = wall;
-			const offset = (k / 4096) * 17; // lo stesso scostamento della griglia che usa lo shader
-			let u0 = Infinity;
-			let u1 = -Infinity;
-			for (let i = 0; i < wall.tris.length; i += 2) {
-				u0 = Math.min(u0, wall.tris[i]);
-				u1 = Math.max(u1, wall.tris[i]);
-			}
-			const floors = Math.floor((height - FACADE.eave) / FACADE.cellH);
-			const shutters = k % 3 !== 0; // due edifici su tre hanno le persiane a battente
-			const [r, g, b] = shutterColor(k);
-			// in pianta la normale verso fuori è (az, -ax), perpendicolare alla direzione lungo il muro
-			const nx = az;
-			const nz = -ax;
-			for (let cy = 0; cy < floors; cy++) {
-				const y = (cy + CENTER_Y) * FACADE.cellH;
-				for (let cx = Math.floor(u0 / FACADE.cellW + offset); cx <= Math.floor(u1 / FACADE.cellW + offset); cx++) {
-					if (isShop(cy, k, height)) continue;
-					const u = (cx + 0.5 - offset) * FACADE.cellW;
-					const door = isBalcony(cx, cy, k, height);
-					const fits = (part: Part) => covers(wall, u - PARTS[part].left, u + PARTS[part].left, y - PARTS[part].down, y + PARTS[part].up);
-					const picked: Part[] = [];
-					if (door) {
-						// senza posto per il balcone la porta-finestra resta dipinta
-						if (fits('balcone') && fits('porta')) picked.push('porta', 'balcone');
-					} else if (fits('finestra')) {
-						picked.push('finestra');
-						if (cellHash(cx, cy, k) < FACADE.closed) picked.push('persiane-chiuse');
-						else if (shutters && fits('persiane')) picked.push('persiane');
-					}
-					if (!picked.length) continue;
-					const px = ax * u + nx * wall.d;
-					const pz = az * u + nz * wall.d;
-					const list = lists[(px < center.x ? 0 : 1) + (pz < center.z ? 0 : 2)];
-					// colonne della matrice: x lungo il muro (verso opposto, perché la terna resti destra), y in alto, z verso fuori
-					for (const part of picked) list[part].push(-ax, 0, -az, 0, 0, 1, 0, 0, nx, 0, nz, 0, px, wall.base + y, pz, 1, r, g, b);
-					instances += picked.length;
-				}
-			}
-		}
+		// colonne della matrice: x lungo il muro (verso opposto, perché la terna resti destra), y in alto, z verso fuori
+		const put = (part: Part, x: number, y: number, z: number, ax: number, az: number, sx: number, sy: number, color?: readonly number[], gain = 1) => {
+			const key = `${Math.floor(x / CHUNK)}/${Math.floor(z / CHUNK)}`;
+			let list = lists.get(key);
+			if (!list) lists.set(key, (list = {}));
+			const [r, g, b] = color ?? [1, 1, 1];
+			(list[part] ??= []).push(-ax * sx, 0, -az * sx, 0, 0, sy, 0, 0, az, 0, -ax, 0, x, y, z, 1, r * gain, g * gain, b * gain);
+			instances++;
+		};
+		for (const wall of lod.walls!) this.dress(wall, put);
+		for (const c of chimneys(lod.meshes[0]!, lod.bare)) put('comignolo', c.x, c.y, c.z, c.ax, c.az, c.scale, c.scale);
 
 		const chunks: Chunk[] = [];
-		for (const list of lists) {
+		for (const list of lists.values()) {
 			const meshes: Chunk['meshes'] = [];
 			let sphere: Sphere | null = null;
 			for (const part of PART_NAMES) {
 				const data = list[part];
-				const count = data.length / 19;
-				if (!count) continue;
+				if (!data) continue;
+				const count = data.length / FLOATS;
 				const im = new InstancedMesh(this.parts![part], this.material, count);
 				const matrices = im.instanceMatrix.array as Float32Array;
 				const colors = TINTED.has(part) ? new Float32Array(count * 3) : null;
 				for (let i = 0; i < count; i++) {
-					for (let c = 0; c < 16; c++) matrices[i * 16 + c] = data[i * 19 + c];
-					if (colors) for (let c = 0; c < 3; c++) colors[i * 3 + c] = data[i * 19 + 16 + c] * SHUTTER_GAIN;
+					for (let c = 0; c < 16; c++) matrices[i * 16 + c] = data[i * FLOATS + c];
+					if (colors) for (let c = 0; c < 3; c++) colors[i * 3 + c] = data[i * FLOATS + 16 + c];
 				}
 				if (colors) im.instanceColor = new InstancedBufferAttribute(colors, 3);
 				im.name = `facade_${part}`;
@@ -257,95 +234,128 @@ export class Facades {
 		this.stats.instances += instances;
 		this.stats.ms += performance.now() - t0;
 	}
+
+	/** Gli elementi di un muro: uno o più per cella, poi le modanature che lo percorrono tutto. */
+	private dress(wall: Wall, put: (part: Part, x: number, y: number, z: number, ax: number, az: number, sx: number, sy: number, color?: readonly number[], gain?: number) => void) {
+		const { k, height, ax, az } = wall;
+		const modern = isModern(k);
+		const rich = isRich(k, height);
+		const shutters = hasShutters(k);
+		const at = (part: Part, u: number, y: number, sx = 1, sy = 1, color?: readonly number[], gain?: number) => {
+			const [x, z] = wallPoint(wall, u);
+			put(part, x, wall.base + y, z, ax, az, sx, sy, color, gain);
+		};
+		for (let cy = 0; cy < wall.floors; cy++) {
+			const y = cy * FACADE.cellH + FACADE.center;
+			for (let cx = 0; cx < wall.cols; cx++) {
+				if (!wall.valid[cy * wall.cols + cx]) continue;
+				const u = cellCenter(wall, cx);
+				const r = cellHash(cx, cy, wall.key);
+				const other = cellHash(cx + 101, cy, wall.key); // un secondo numero, che lo shader non usa
+				switch (cellKind(cx, cy, k, height, wall.door)) {
+					case 'portone':
+						at('portone', u, y);
+						break;
+					case 'vetrina':
+						at('vetrina', u, y, 1, 1, shopColor(k));
+						if (other < 0.55) at('tenda', u, y, 1, 1, shopColor(k), 1.2);
+						break;
+					case 'balcone':
+						if (modern) at('balcone-moderno', u, y, 1, 1, PARAPETS[(k >> 2) % PARAPETS.length]);
+						else {
+							at('porta', u, y);
+							at('balcone', u, y);
+							if (shutters) at('persiane-porta', u, y, 1, 1, shutterColor(k), SHUTTER_GAIN);
+						}
+						break;
+					case 'finestra':
+						if (modern) break; // tapparella e serramento sono nello shader
+						at(rich ? 'finestra-ricca' : 'finestra', u, y);
+						if (r < FACADE.closed) at('persiane-chiuse', u, y, 1, 1, shutterColor(k), SHUTTER_GAIN);
+						else {
+							if (shutters) at('persiane', u, y, 1, 1, shutterColor(k), SHUTTER_GAIN);
+							if (cy > 0 && other < 0.13) at('fioriera', u, y, 1, 1, FLOWERS[Math.floor(other * 1000) % FLOWERS.length]);
+						}
+				}
+			}
+		}
+		const width = wall.u1 - wall.u0;
+		// un muro in comune con la casa accanto non ha né modanature né pluviali
+		if (!wall.crown || !isFree(wall, (wall.u0 + wall.u1) / 2, wall.top - 0.5, 0.8)) return;
+		if (rich) {
+			// agli spigoli sporgenti le modanature proseguono di quanto sporgono, così si chiudono ad angolo
+			const run = (depth: number): [number, number] => {
+				const a = wall.u0 - (wall.corner[0] ? depth : 0);
+				const b = wall.u1 + (wall.corner[1] ? depth : 0);
+				return [(a + b) / 2, b - a];
+			};
+			const [mid, length] = run(BAND_DEPTH);
+			if (wall.top > FACADE.cellH + 2) at('marcapiano', mid, FACADE.cellH, length);
+			const [center, whole] = run(CORNICE_DEPTH);
+			const n = Math.max(1, Math.round(whole / CORNICE_W));
+			for (let i = 0; i < n; i++) at('cornicione', center + ((i + 0.5) / n - 0.5) * whole, wall.top, whole / n / CORNICE_W);
+		}
+		if (width > 9 && isFree(wall, wall.u0 + 0.3, 1, 1.2)) at('pluviale', wall.u0 + 0.09, -1, 1, wall.top + 1 - (rich ? 0.44 : 0.05)); // da sotto il terreno alla gronda
+	}
 }
 
 /**
- * Muri del livello completo di un tile. Ogni triangolo verticale va con quelli dello stesso edificio
- * che hanno la stessa normale e lo stesso piano; le coordinate lungo il muro si calcolano come nello
- * shader, dalla normale a 8 bit del vertice, perché la griglia cada negli stessi punti.
+ * Comignoli: da uno a tre per edificio, sulle falde più grandi, verso il colmo. Il numero e il posto
+ * vengono dal numero dell'edificio, quindi sono sempre gli stessi. Chiese e torri (`bare`) non ne hanno.
  */
-function walls(mesh: Mesh): Wall[] {
-	const geometry = mesh.geometry;
-	const pos = geometry.attributes.position.array;
-	const nor = geometry.attributes.normal as BufferAttribute;
-	const info = geometry.attributes.aInfo.array;
-	const index = geometry.index!.array;
+function chimneys(mesh: Mesh, bare: ReadonlySet<string>) {
+	const pos = mesh.geometry.attributes.position.array;
+	const info = mesh.geometry.attributes.aInfo.array;
+	const index = mesh.geometry.index!.array;
 	const m = mesh.matrixWorld.elements;
-
-	interface Facet {
-		d: number;
-		uy: number[];
+	interface Slope {
+		area: number;
+		p: number[][];
+		nx: number;
+		nz: number;
 	}
-	const groups = new Map<string, { k: number; height: number; base: number; ax: number; az: number; facets: Facet[] }>();
+	const roofs = new Map<string, { k: number; total: number; slopes: Slope[] }>();
 	for (let f = 0; f < index.length; f += 3) {
-		const i = index[f];
-		if (info[i * 4 + 3] + info[index[f + 1] * 4 + 3] + info[index[f + 2] * 4 + 3] > 0) continue; // tetto
-		const nx = nor.getX(i);
-		const ny = nor.getY(i);
-		const nz = nor.getZ(i);
-		const wx = m[0] * nx + m[4] * ny + m[8] * nz;
-		const wy = m[1] * nx + m[5] * ny + m[9] * nz;
-		const wz = m[2] * nx + m[6] * ny + m[10] * nz;
-		if (Math.abs(wy) > VERTICAL * Math.hypot(wx, wy, wz)) continue;
-		// come vAlong nello shader
-		let ax = -wz + 1e-4;
-		let az = wx;
-		const length = Math.hypot(ax, az);
-		if (length < 1e-6) continue;
-		ax /= length;
-		az /= length;
-
-		const k = Math.floor(info[i * 4 + 2] * 4096 + 0.5);
-		const base = info[i * 4];
-		const key = `${k}/${base.toFixed(1)}/${nor.array[i * 3]}/${nor.array[i * 3 + 1]}/${nor.array[i * 3 + 2]}`;
-		let group = groups.get(key);
-		if (!group) groups.set(key, (group = { k, height: info[i * 4 + 1], base, ax, az, facets: [] }));
-		const uy: number[] = [];
-		let d = 0;
-		for (let c = 0; c < 3; c++) {
+		if (info[index[f] * 4 + 3] + info[index[f + 1] * 4 + 3] + info[index[f + 2] * 4 + 3] < 3) continue; // muro
+		const p = [0, 1, 2].map((c) => {
 			const v = index[f + c] * 3;
-			const x = m[0] * pos[v] + m[4] * pos[v + 1] + m[8] * pos[v + 2] + m[12];
-			const y = m[1] * pos[v] + m[5] * pos[v + 1] + m[9] * pos[v + 2] + m[13];
-			const z = m[2] * pos[v] + m[6] * pos[v + 1] + m[10] * pos[v + 2] + m[14];
-			uy.push(x * ax + z * az, y - base);
-			d += (x * az - z * ax) / 3;
-		}
-		group.facets.push({ d, uy });
+			return [0, 1, 2].map((r) => m[r] * pos[v] + m[4 + r] * pos[v + 1] + m[8 + r] * pos[v + 2] + m[12 + r]);
+		});
+		const a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+		const b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+		const nx = a[1] * b[2] - a[2] * b[1];
+		const ny = a[2] * b[0] - a[0] * b[2];
+		const nz = a[0] * b[1] - a[1] * b[0];
+		const length = Math.hypot(nx, ny, nz);
+		const area = length / 2;
+		const slope = Math.abs(ny) / Math.max(length, 1e-6);
+		if (area < 9 || slope > 0.985 || slope < 0.6) continue; // tetti piani e falde troppo piccole o ripide
+		const i = index[f] * 4;
+		const k = Math.floor(info[i + 2] * 4096 + 0.5);
+		const key = buildingKey(k, info[i]);
+		if (bare.has(key)) continue;
+		let roof = roofs.get(key);
+		if (!roof) roofs.set(key, (roof = { k, total: 0, slopes: [] }));
+		roof.total += area;
+		roof.slopes.push({ area, p, nx: nx / length, nz: nz / length });
 	}
-
-	const out: Wall[] = [];
-	for (const group of groups.values()) {
-		group.facets.sort((p, q) => p.d - q.d);
-		let wall: Wall | null = null;
-		let last = -Infinity;
-		for (const facet of group.facets) {
-			if (!wall || facet.d - last > PLANE_GAP) {
-				wall = { k: group.k, height: group.height, base: group.base, ax: group.ax, az: group.az, d: facet.d, tris: [] };
-				out.push(wall);
-			}
-			wall.tris.push(...facet.uy);
-			wall.d = facet.d; // il piano più esterno del gruppo
-			last = facet.d;
+	const out: { x: number; y: number; z: number; ax: number; az: number; scale: number }[] = [];
+	for (const { k, total, slopes } of roofs.values()) {
+		slopes.sort((a, b) => b.area - a.area);
+		const count = Math.min(3, slopes.length, 1 + Math.floor(total / 160));
+		for (let i = 0; i < count; i++) {
+			const { p, nx, nz } = slopes[i];
+			// verso il vertice più alto, ma dentro il triangolo: i pesi restano tutti positivi
+			const high = p[0][1] > p[1][1] ? (p[0][1] > p[2][1] ? 0 : 2) : p[1][1] > p[2][1] ? 1 : 2;
+			const r = cellHash(i, 7, k);
+			const w = [0, 0, 0];
+			w[high] = 0.52;
+			w[(high + 1) % 3] = 0.48 * (0.3 + 0.4 * r);
+			w[(high + 2) % 3] = 0.48 - w[(high + 1) % 3];
+			const at = [0, 1, 2].map((c) => p[0][c] * w[0] + p[1][c] * w[1] + p[2][c] * w[2]);
+			const run = Math.hypot(nx, nz) || 1; // allineato alla falda
+			out.push({ x: at[0], y: at[1], z: at[2], ax: -nz / run, az: nx / run, scale: 0.85 + 0.35 * cellHash(i, 11, k) });
 		}
 	}
 	return out;
-}
-
-/** Il rettangolo sta tutto dentro i triangoli del muro: lo si prova in una griglia di punti. */
-function covers(wall: Wall, u0: number, u1: number, y0: number, y1: number) {
-	const t = wall.tris;
-	for (let a = 0; a <= 3; a++)
-		for (let b = 0; b <= 3; b++) {
-			const u = u0 + ((u1 - u0) * a) / 3;
-			const y = y0 + ((y1 - y0) * b) / 3;
-			let inside = false;
-			for (let i = 0; i < t.length && !inside; i += 6) {
-				const e0 = (t[i + 2] - t[i]) * (y - t[i + 1]) - (t[i + 3] - t[i + 1]) * (u - t[i]);
-				const e1 = (t[i + 4] - t[i + 2]) * (y - t[i + 3]) - (t[i + 5] - t[i + 3]) * (u - t[i + 2]);
-				const e2 = (t[i] - t[i + 4]) * (y - t[i + 5]) - (t[i + 1] - t[i + 5]) * (u - t[i + 4]);
-				inside = (e0 >= -1e-3 && e1 >= -1e-3 && e2 >= -1e-3) || (e0 <= 1e-3 && e1 <= 1e-3 && e2 <= 1e-3);
-			}
-			if (!inside) return false;
-		}
-	return true;
 }

@@ -217,20 +217,25 @@ Dati © swisstopo.
   muovendosi si caricano solo i tile nuovi, copiati direttamente nella texture. Un livello si attiva solo sotto
   una certa altezza dal suolo. Terreno, tetti e alberi leggono la stessa ortofoto per coordinata LV95.
 - **Edifici** (`src/buildingLod.ts`): i tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto
-  per edificio e una griglia di finestre generata nello shader, con vetri che riflettono il cielo, persiane e
-  vetrine al piano terra. I vetri hanno montanti, bordi in ombra e tende ad altezze diverse. Le 13 lamelle
-  delle persiane sfumano con la distanza, poi la griglia lascia spazio al colore medio della facciata.
-- **Facciate da vicino** (`src/facade.ts`): sugli edifici vicini alla camera le finestre dipinte prendono spessore.
-  Cornice in pietra con davanzale e serramento, persiane aperte ai lati o chiuse nell'apertura, porte-finestre e
-  balconi con soletta, mensole e ringhiera sono modelli fatti in Blender (vedi «Modelli fatti in Blender»),
-  ripetuti con `InstancedMesh`. Il codice ritrova sulla geometria del tile i muri (triangoli verticali dello
-  stesso edificio sullo stesso piano) e la stessa griglia di celle dello shader, e posa un elemento solo dove
-  sta tutto dentro il muro. Che cosa c'è in una cella (finestra, persiana chiusa, balcone, vetrina) lo decidono
-  regole fatte di soli numeri interi, uguali nello shader e nel codice: da lontano resta il disegno, da vicino lo
-  stesso disegno in rilievo. I balconi si vedono entro 130 m e fanno ombra, le persiane entro 110 m, cornici e
-  serramenti entro 85 m (80, 68 e 52 m su smartphone e tablet); nel riflesso del lago non entrano. In una via
-  del centro sono circa 8 500 elementi e 0.7 ms in più per frame. Per confrontare, dalla console in sviluppo:
-  `app.facades.enabled = false`.
+  per edificio, con grana, colature sotto la gronda e zoccolo; i palazzi hanno anche il bugnato al piano terra e
+  le fasce di pietra. Le finestre hanno una profondità che non sta nella geometria: lo shader segue lo sguardo dal
+  muro fino al serramento incassato, poi alla tenda e alla stanza, e calcola l'ombra che davanzali, cimase,
+  cornicioni e persiane fanno sul muro. In lontananza tutto sfuma nel colore medio della facciata.
+- **Griglia delle finestre** (`src/walls.ts`): per i tile entro 480 m il codice ritrova i muri (triangoli verticali
+  dello stesso edificio sullo stesso piano), appoggia il pianterreno al terreno (i muri di swissBUILDINGS3D scendono
+  circa 3 m più giù) e centra le finestre sulla larghezza. Una cella si usa solo se sta tutta dentro il muro e se
+  davanti c'è spazio: i muri in comune con la casa accanto restano ciechi. Il risultato va allo shader in due
+  attributi per vertice. Che cosa c'è in una cella (finestra, balcone, vetrina, portone) lo decidono regole fatte
+  di soli numeri interi, uguali nello shader e nel codice. Un tile per frame, circa 8 ms ciascuno.
+  Chiese, cappelle, torri, mura, serbatoi e tettoie, che swisstopo distingue dalle case (`OBJEKTART`), restano
+  d'intonaco; così anche le ali di un castello, cioè le «case» che hanno una torre e delle mura entro 50 m.
+- **Facciate da vicino** (`src/facade.ts`): sulle stesse celle, vicino alla camera, si posa quello che dal muro
+  sporge: cornici e davanzali, persiane, balconi in pietra o moderni, portoni, vetrine con le tende da sole,
+  cassette di fiori, cornicioni, marcapiani, pluviali e comignoli. Sono modelli fatti in Blender (vedi «Modelli
+  fatti in Blender»), ripetuti con `InstancedMesh`. I balconi si vedono entro 130 m, i comignoli entro 156 m, le
+  persiane entro 104 m, le cornici delle finestre entro 78 m (80, 96, 64 e 48 m su smartphone e tablet); nel
+  riflesso del lago non entrano. In centro a Lugano sono circa 26 000 elementi pronti, da 0.6 a 1 ms
+  in più per frame su un M4 Pro. Per confrontare, dalla console in sviluppo: `app.facades.enabled = false`.
 - **Ortofoto sugli edifici** (`src/wallTint.ts`, sperimentale): l'ortofoto non è rettificata sugli edifici, quindi
   un punto a quota h è disegnato spostato in direzione opposta alla linea di volo (a Lugano le linee vanno da est
   a ovest e lo spostamento arriva a circa 0.2 m per metro di quota). Per i tile di edifici entro 700 m si scaricano
@@ -265,18 +270,22 @@ Dati © swisstopo.
 
 ## Modelli fatti in Blender
 
-L'albero vicino e gli elementi di facciata stanno in `src/models/` (`albero.glb`, `facciata.glb`: finestra,
-porta-finestra, persiane aperte, persiane chiuse, balcone). Li genera `scripts/blender/modelli.py`: pochi
-triangoli (da 42 a 274 per elemento), niente texture, il colore nei vertici.
+L'albero vicino e gli elementi di facciata stanno in `src/models/`: `albero.glb` e `facciata.glb`, con sedici
+elementi (finestre semplici e con la cimasa, porta-finestra, tre tipi di persiane, due balconi, portone, vetrina,
+tenda da sole, cassetta di fiori, cornicione, marcapiano, pluviale, comignolo). Li genera
+`scripts/blender/modelli.py`: pochi triangoli (da 14 a 400 per elemento), niente texture, il colore e l'occlusione
+ambientale nei vertici. L'alfa del colore dice quali parti prendono il colore dell'istanza (persiane, tende, insegne).
 
 ```bash
 blender -b -P scripts/blender/modelli.py   # ricostruisce i modelli ed esporta i due file
 ```
 
 Lo stesso script si può eseguire in un Blender aperto, anche dal server MCP di Blender: `build()` crea la
-scena «Ceresio» con i modelli e un muro di prova di tre piani su cui guardarli, `export()` scrive i file.
-Le misure della cella e dell'apertura in cima allo script devono restare uguali a `FACADE` in
-`src/buildingLod.ts`: l'origine di ogni elemento è il centro della finestra dipinta dallo shader.
+scena «Ceresio» con i modelli e due edifici di prova su cui guardarli, `export()` scrive i file (con
+`export('facciata.glb')` uno solo). Il materiale dell'anteprima nasconde il retro delle facce come fa l'app: una
+faccia girata al contrario si vede già in Blender. Le misure della cella e dell'apertura in cima allo script
+devono restare uguali a `FACADE` in `src/walls.ts`: l'origine degli elementi di una cella è il centro della
+finestra disegnata dallo shader.
 
 Le skill per three.js in `.claude/skills/` (`npx skills add cloudai-x/threejs-skills`, versione registrata in
 `skills-lock.json`) servono a chi lavora al progetto con un agente: prestazioni, materiali, caricamento,

@@ -16,6 +16,7 @@ import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
 import { ORTHO_GLSL, type Ortho } from './ortho';
 import { SHIFT_RANGE, wallTints } from './wallTint';
+import { bareBuildings, buildingKey, FACADE, findWalls, GRID_GLSL, type Wall } from './walls';
 
 /**
  * Livelli di dettaglio per gli edifici. Il tileset swisstopo ha un solo livello
@@ -40,45 +41,8 @@ const BUDGET_MS = 5; // tempo massimo di semplificazione per frame
 const RELEASE_SECONDS = 10; // dopo quanto il livello completo non mostrato lascia la GPU
 const GROUND_BIAS = 0.6; // m: di quanto la lastra a terra viene avvicinata alla camera, per stare davanti al terreno
 const TINT_WITHIN = 700; // m: entro questa distanza si allinea l'ortofoto ai tetti e si cerca il colore dei muri
+const WALLS_WITHIN = 480; // m: entro questa distanza si prepara la griglia delle finestre; oltre, un pixel copre mezza finestra
 const ROOF_UP = 0.3; // una faccia è "tetto" se la normale punta in alto più di così
-
-/**
- * Griglia delle finestre dipinte sui muri, e regole che decidono che cosa c'è in ogni cella. Le usano
- * lo shader qui sotto e src/facade.ts, che sulle stesse celle posa cornici, persiane e balconi veri:
- * le due parti devono arrivare alle stesse risposte, quindi le regole usano solo numeri interi
- * (il numero dell'edificio `k`, da 0 a 4095, e riga e colonna della cella), esatti anche a 32 bit.
- */
-export const FACADE = {
-	cellW: 2.8, // m
-	cellH: 3.05, // m: un piano
-	/** Apertura della finestra, in frazioni della cella. */
-	lo: [0.29, 0.3],
-	hi: [0.71, 0.8],
-	/** Da dove parte, in altezza, la porta-finestra di un balcone. */
-	doorLo: 0.03,
-	/** Sotto la gronda resta almeno questo, in metri, sopra l'ultimo piano con finestre. */
-	eave: 0.4,
-	/** Quota di persiane (o tapparelle) chiuse. */
-	closed: 0.24,
-} as const;
-
-/** Numero casuale tra 0 e 1 di una cella della facciata: lo stesso di `bCell` nello shader. */
-export function cellHash(cx: number, cy: number, k: number) {
-	let h = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(k, 83492791)) >>> 0;
-	h ^= h >>> 13;
-	h = Math.imul(h, 1540483477) >>> 0;
-	h ^= h >>> 15;
-	return (h & 65535) / 65536;
-}
-/** Vetrina al piano terra: tre edifici su sette, se alti almeno tre piani. */
-export const isShop = (cy: number, k: number, height: number) => cy === 0 && k % 7 >= 4 && height > 9;
-/** Colore delle persiane dell'edificio, lineare: verde o marrone. */
-export const shutterColor = (k: number): [number, number, number] => (k % 4 >= 2 ? [0.13, 0.075, 0.045] : [0.045, 0.1, 0.06]);
-/** L'edificio ha balconi: due su cinque, se alti almeno due piani. */
-export const hasBalconies = (k: number, height: number) => k % 5 < 2 && height > 7;
-/** La cella è una porta-finestra con balcone: una colonna su tre, dal primo piano in su. */
-export const isBalcony = (cx: number, cy: number, k: number, height: number) =>
-	cy >= 1 && hasBalconies(k, height) && (((cx + k) % 3) + 3) % 3 === 0;
 
 export interface TileLod {
 	scene: Object3D;
@@ -87,6 +51,8 @@ export interface TileLod {
 	hidden0: number; // secondi da quando il livello completo non è mostrato
 	onGpu0: boolean; // il livello completo è (o sta per essere) sulla GPU
 	tint: 'todo' | 'busy' | 'done'; // colore dei muri dall'ortofoto, solo sul livello completo
+	walls: Wall[] | null; // muri del livello completo con la griglia delle finestre (src/walls.ts), solo nei tile vicini
+	bare: ReadonlySet<string>; // edifici senza finestre: chiese, torri, mura (src/walls.ts)
 	slab: Mesh | null; // lastra a terra che copre il tetto steso sul terreno dall'ortofoto, con il livello completo
 	// dati per la semplificazione, liberati quando tutti i livelli sono pronti
 	positions: Float32Array | null;
@@ -97,31 +63,42 @@ export interface TileLod {
 }
 
 /**
- * Aspetto degli edifici, calcolato nello shader da due attributi per vertice:
+ * Aspetto degli edifici, calcolato nello shader dagli attributi per vertice:
  *  - aLv: coordinata LV95 (m dall'angolo sud-ovest dell'area), per leggere l'ortofoto;
- *  - aInfo: quota della base dell'edificio, altezza, numero casuale per edificio, tetto (1) o muro (0).
- *
+ *  - aInfo: quota della base dell'edificio, altezza, numero casuale per edificio, tetto (1) o muro (0);
+ *  - aWall, aCells: griglia delle finestre del muro (src/walls.ts), solo sul livello completo dei tile
+ *    vicini; dove manca il muro resta intonaco, come da lontano.
  *  - aTint: colore dei muri letto dall'ortofoto (src/wallTint.ts), solo sul livello completo dei tile
  *    vicini e solo per gli edifici che ne hanno uno; dove manca l'attributo vale zero.
  *  - aShift: di quanto spostare il punto in cui un vertice di tetto legge l'ortofoto, che sugli edifici
  *    non è rettificata (src/wallTint.ts); anche questo solo sul livello completo dei tile vicini.
  *
  * I tetti prendono il colore dalla foto aerea. I muri hanno un intonaco scelto per edificio (quello
- * di aTint se c'è, sfumato verso quello casuale prima della distanza a cui cambia il livello) e
- * una griglia di finestre (vetri che riflettono il cielo, persiane, vetrine al piano terra)
- * che in lontananza sfuma nel colore medio della facciata.
+ * di aTint se c'è, sfumato verso quello casuale prima della distanza a cui cambia il livello) e le
+ * aperture della griglia, che in lontananza sfumano nel colore medio della facciata.
+ *
+ * La profondità delle finestre è vera per l'occhio ma non sta nella geometria: dal punto sul muro si
+ * segue lo sguardo fino al serramento, incassato di qualche centimetro, poi alla tenda e alla stanza.
+ * Allo stesso modo si segue il sole all'indietro: davanzali, cimase, cornicioni e spallette fanno
+ * ombra anche dove i modelli di src/facade.ts non ci sono più. `localSun` toglie solo la luce diretta
+ * (src/atmosphere.ts), quindi una facciata già in ombra non si scurisce due volte.
  */
 const VERTEX_PARS = /* glsl */ `
 attribute vec2 aLv;
 attribute vec4 aInfo;
 attribute vec4 aTint;
 attribute vec2 aShift;
+attribute vec4 aWall;
+attribute vec4 aCells;
 uniform float uWallTint;
 varying vec2 vLv;
 varying vec4 vInfo;
 varying vec4 vTint;
 varying vec3 vWp;
 varying vec2 vAlong;
+varying float vU;
+flat varying vec3 vWall;
+flat varying vec4 vCells;
 `;
 const VERTEX_MAIN = /* glsl */ `
 // la foto disegna i tetti spostati (src/wallTint.ts): si legge lì; lo spostamento sfuma prima del
@@ -129,20 +106,34 @@ const VERTEX_MAIN = /* glsl */ `
 vLv = aLv + aShift * ( ${SHIFT_RANGE.toFixed(1)} * uWallTint * ( 1.0 - smoothstep( 420.0, 620.0, length( ( modelViewMatrix * vec4( transformed, 1.0 ) ).xyz ) ) ) );
 vInfo = aInfo;
 vTint = aTint;
+vU = aWall.x;
+vWall = aWall.yzw;
+vCells = aCells;
 vWp = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
 // direzione orizzontale lungo il muro, dalla normale della faccia: ricavarla nel fragment shader dalle
 // derivate della posizione non funziona da vicino, dove la precisione dei float non basta più
 vec3 wallNormal = mat3( modelMatrix ) * objectNormal;
 vAlong = normalize( vec2( - wallNormal.z, wallNormal.x ) + vec2( 1e-4, 0.0 ) );
 `;
+const f = (v: number) => v.toFixed(4);
+const { cellW, cellH, center, hw, hh, doorLo, shop, entry } = FACADE;
 const FRAGMENT_PARS = /* glsl */ `
+#define LOCAL_SUN
 varying vec2 vLv;
 varying vec4 vInfo;
 varying vec4 vTint;
 varying vec3 vWp;
 varying vec2 vAlong;
+varying float vU;
+flat varying vec3 vWall;
+flat varying vec4 vCells;
 uniform float uWallTint;
+float localSun = 1.0; // quanta luce diretta arriva oltre le sporgenze della facciata
+float bRough = 0.82;
+float bGlass = 0.0;
+vec2 bTilt = vec2( 0.0 ); // vetri non proprio complanari: ognuno riflette un pezzo di cielo diverso
 ${ORTHO_GLSL}
+${GRID_GLSL}
 float bHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
 // intonaci: bianco caldo, crema, ocra, rosa, grigio, giallo (valori sRGB, resi lineari al quadrato)
 vec3 bPlaster( float id ) {
@@ -155,81 +146,210 @@ vec3 bPlaster( float id ) {
 	if ( k > 5.0 ) c = vec3( 0.84, 0.76, 0.52 );
 	return c * c;
 }
-// numero casuale di una cella, da soli interi: src/facade.ts lo ricalcola uguale (cellHash)
-float bCell( vec2 ci, float k ) {
-	uint h = ( uint( int( ci.x ) ) * 73856093u ) ^ ( uint( int( ci.y ) ) * 19349663u ) ^ ( uint( int( k ) ) * 83492791u );
-	h ^= h >> 13;
-	h *= 1540483477u;
-	h ^= h >> 15;
-	return float( h & 65535u ) / 65536.0;
-}
-float bRect( vec2 f, vec2 lo, vec2 hi, vec2 aa ) {
-	vec2 e = smoothstep( lo - aa, lo + aa, f ) * ( 1.0 - smoothstep( hi - aa, hi + aa, f ) );
+// quanto il pixel (largo px, in metri) sta nel rettangolo di mezza misura h centrato nell'origine
+float bBox( vec2 p, vec2 h, vec2 px ) {
+	vec2 e = clamp( ( h - abs( p ) ) / px + 0.5, 0.0, 1.0 );
 	return e.x * e.y;
+}
+// fascia orizzontale tra due quote
+float bBand( float y, float lo, float hi, float px ) { return clamp( ( min( y - lo, hi - y ) ) / px + 0.5, 0.0, 1.0 ); }
+// Luce che resta sotto una sporgenza orizzontale a quota ys, larga xs per parte e profonda d.
+// l è la direzione del sole nel sistema del muro (lungo, in alto, verso fuori).
+float bLedge( vec2 p, float ys, float xs, float d, vec3 l, float soft ) {
+	float dy = ys - p.y;
+	if ( dy < 0.0 || l.y < 0.02 ) return 1.0;
+	float depth = d * l.y / max( l.z, 0.05 );
+	float x = abs( p.x + dy * l.x / l.y );
+	return smoothstep( depth - soft, depth + soft, dy ) + smoothstep( xs - soft, xs + soft, x ) * ( 1.0 - smoothstep( depth - soft, depth + soft, dy ) );
+}
+// Stanza dietro il vetro: una scatola in cui lo sguardo (metri lungo il muro e in alto per metro di profondità) trova una parete.
+vec3 bRoom( vec2 p, vec2 slope, vec2 half_, float deep, float seed ) {
+	vec2 t = ( sign( slope ) * half_ - p ) / ( slope + vec2( 1e-4 ) );
+	float hit = min( deep, min( abs( t.x ), abs( t.y ) ) );
+	vec3 c = mix( vec3( 0.20, 0.17, 0.13 ), vec3( 0.13, 0.15, 0.17 ), seed );
+	if ( hit < deep ) c *= abs( t.y ) < abs( t.x ) ? ( slope.y > 0.0 ? 1.25 : 0.45 ) : 0.8;
+	return c * 0.9 * exp( - 0.55 * hit );
 }
 `;
 const FRAGMENT_MAIN = /* glsl */ `
-float bRough = 0.82;
-float bMetal = 0.0;
 if ( vInfo.w > 0.5 ) {
 	diffuseColor.rgb = orthoColor( vLv, 0.5 );
 } else {
 	// arrotondato: l'interpolazione lo sporca di qualche bit e i numeri casuali che ne derivano cambierebbero a ogni pixel
 	float k = floor( vInfo.z * 4096.0 + 0.5 ); // numero dell'edificio
 	float id = k / 4096.0;
-	float y = vWp.y - vInfo.x; // altezza sopra la base dell'edificio
-	float H = vInfo.y;
+	float y = vWp.y - vInfo.x - vWall.z; // altezza sopra il pianterreno, che sta più su della base interrata
+	float H = vInfo.y - vWall.z;
+	vec2 px = max( fwidth( vec2( vU, y ) ), vec2( 1e-4 ) ); // metri per pixel
+	float detail = vWall.x > 0.0 ? 1.0 - smoothstep( 0.11, 0.48, max( px.x, px.y ) ) : 0.0;
+
 	vec3 wall = bPlaster( id ) * ( 0.9 + 0.2 * bHash( vec2( id, 3.7 ) ) );
 	// colore letto dall'ortofoto, se l'edificio ne ha uno; sfuma prima che il tile passi al livello ridotto, che non lo ha
 	float tinted = step( 0.004, vTint.r + vTint.g + vTint.b ) * uWallTint * ( 1.0 - smoothstep( 420.0, 620.0, length( vViewPosition ) ) );
 	wall = mix( wall, pow( vTint.rgb, vec3( 2.2 ) ), tinted );
 	wall *= 0.93 + 0.14 * texture2D( uNoise, vec2( vWp.x + vWp.z, vWp.y ) * 0.21 ).r;
+	vec3 plain = wall;
 
-	// coordinate sulla facciata: lungo il muro e in altezza
-	vec2 cell = vec2( dot( vWp.xz, normalize( vAlong ) ) / ${FACADE.cellW.toFixed(2)} + id * 17.0, y / ${FACADE.cellH.toFixed(2)} );
-	vec2 ci = floor( cell );
-	vec2 f = cell - ci;
-	vec2 aa = max( fwidth( cell ), vec2( 1e-5 ) );
-	float detail = 1.0 - smoothstep( 0.04, 0.17, max( aa.x, aa.y ) );
-	// solo piani interi sotto la gronda
-	float storey = step( 0.0, ci.y ) * step( ( ci.y + 1.0 ) * ${FACADE.cellH.toFixed(2)}, H - ${FACADE.eave.toFixed(2)} );
+	if ( detail > 0.0 ) {
+		// muro: colonne, colonna del portone, numero casuale, cima orizzontale (src/walls.ts)
+		float code = vWall.y;
+		float top = vWall.x;
+		float cols = mod( code, 64.0 );
+		float doorCol = mod( floor( code / 64.0 ), 64.0 ) - 1.0;
+		float key = k + mod( floor( code / 4096.0 ), 2048.0 ) * 4096.0;
+		bool crown = code >= 8388608.0;
+		bool modern = bModern( k );
+		bool rich = bRich( k, H ) && ! ( cols < 0.5 && doorCol > 61.5 ); // chiese, torri e mura restano spoglie
+		bool shops = bShops( k, H );
+		vec3 stone = vec3( 0.54, 0.515, 0.455 );
+		float soft = 0.012 + max( px.x, px.y );
 
-	bool shop = ci.y < 0.5 && mod( k + 0.5, 7.0 ) > 4.0 && H > 9.0;
-	// porta-finestra dove src/facade.ts mette un balcone (isBalcony); il mezzo in più tiene lontano il resto dai confini
-	bool door = ci.y > 0.5 && H > 7.0 && mod( k + 0.5, 5.0 ) < 2.0 && mod( ci.x + k + 0.5, 3.0 ) < 1.0;
-	vec2 lo = shop ? vec2( 0.06, 0.10 ) : vec2( ${FACADE.lo[0].toFixed(2)}, door ? ${FACADE.doorLo.toFixed(2)} : ${FACADE.lo[1].toFixed(2)} );
-	vec2 hi = shop ? vec2( 0.94, 0.84 ) : vec2( ${FACADE.hi[0].toFixed(2)}, ${FACADE.hi[1].toFixed(2)} );
-	float opening = bRect( f, lo, hi, aa ) * storey;
-	float surround = bRect( f, lo - vec2( 0.035, 0.03 ), hi + vec2( 0.035, 0.05 ), aa ) * storey;
+		// sistema del muro: x lungo il muro, y in alto, z verso fuori
+		vec2 T = normalize( vAlong );
+		vec3 N = vec3( T.y, 0.0, - T.x );
+		vec3 V = vWp - cameraPosition;
+		vec2 slope = vec2( dot( V.xz, T ), V.y ) / max( abs( dot( V, N ) ), 0.06 * length( V ) ); // spostamento per metro di profondità
+		vec3 l = vec3( 0.0, 1.0, 0.0 );
+		#if NUM_DIR_LIGHTS > 0
+			vec3 sunW = directionalLights[ 0 ].direction * mat3( viewMatrix );
+			l = vec3( dot( sunW.xz, T ), sunW.y, dot( sunW, N ) );
+		#endif
+		vec2 back = l.xy / max( l.z, 0.05 ); // dal muro verso il sole, per metro in fuori
 
-	float wh = bCell( ci, k );
-	float shutter = shop || door ? 0.0 : step( wh, ${FACADE.closed.toFixed(2)} ); // persiane chiuse
-	vec3 shutterColor = mix( vec3( 0.045, 0.10, 0.06 ), vec3( 0.13, 0.075, 0.045 ), step( 2.0, mod( k + 0.5, 4.0 ) ) );
-	vec2 pane = ( f - lo ) / ( hi - lo );
-	float slats = 0.5 + 0.5 * sin( ( pane.y - 0.5 ) * 13.0 * 2.0 * PI );
-	shutterColor *= mix( 1.0, 0.72 + 0.56 * slats, 1.0 - smoothstep( 0.1, 0.35, aa.y * 26.0 ) );
-	// Vetro più chiaro verso l'alto, spallette in ombra e tende a diverse altezze.
-	// Il montante riprende i 6 cm del modello vicino, con bordo filtrato in pixel.
-	float sky = smoothstep( 0.05, 0.95, pane.y );
-	vec3 glass = mix( vec3( 0.09, 0.13, 0.16 ), vec3( 0.23, 0.31, 0.39 ), sky );
-	float curtain = shop ? 0.0 : step( 0.68, wh ) * smoothstep( 0.0, 0.06 + aa.y, pane.y - ( 1.0 - wh ) * 2.4 );
-	glass = mix( glass, vec3( 0.49, 0.44, 0.37 ), curtain );
-	float reveal = min( min( pane.x, 1.0 - pane.x ), 1.0 - pane.y );
-	glass *= mix( 0.48, 1.0, smoothstep( 0.0, 0.14, reveal ) );
-	float bar = 1.0 - smoothstep( 0.011 - aa.x, 0.011 + aa.x, abs( f.x - 0.5 ) );
-	bar *= 1.0 - smoothstep( 0.015, 0.045, aa.x );
-	glass = mix( glass, vec3( 0.78, 0.77, 0.72 ), bar );
-	float glazing = opening * ( 1.0 - shutter ) * ( 1.0 - bar ) * ( 1.0 - 0.65 * curtain );
+		// intonaco: grana fine, colature sotto la gronda e umidità al piede
+		float streak = texture2D( uNoise, vec2( vU * 0.37 + id * 9.0, y * 0.022 ) ).r;
+		wall *= 0.965 + 0.07 * texture2D( uNoise, vec2( vU, y ) * 1.9 ).r;
+		wall *= 1.0 - 0.17 * smoothstep( 0.45, 0.85, streak ) * ( exp( - max( top - y, 0.0 ) / 1.6 ) + 0.8 * exp( - max( y, 0.0 ) / 1.2 ) );
 
-	vec3 c = mix( wall, wall * 1.1 + 0.035, surround );
-	c = mix( c, mix( glass, shutterColor, shutter ), opening );
-	// da lontano la griglia diventa il colore medio della facciata
-	c = mix( mix( wall, vec3( 0.16, 0.18, 0.20 ), 0.2 ), c, detail );
-	// zoccolo e sottogronda un po' più scuri: l'ombra che la luce diffusa non raggiunge
-	c *= mix( 0.66, 1.0, smoothstep( 0.0, 3.0, y ) ) * mix( 0.82, 1.0, smoothstep( 0.0, 0.9, H - y ) );
-	diffuseColor.rgb = c;
-	bRough = mix( 0.9, 0.07, glazing * detail );
-	bMetal = 0.7 * glazing * detail;
+		// piano terra dei palazzi: bugnato a corsi di 42 cm
+		if ( rich && ! shops && H > 11.0 && y < ${f(cellH - 0.14)} ) {
+			float course = floor( y / 0.42 );
+			vec2 joint = abs( vec2( fract( vU / 0.95 + 0.5 * mod( course, 2.0 ) ) * 0.95 - 0.475, fract( y / 0.42 ) * 0.42 - 0.21 ) );
+			float groove = max( 1.0 - bBand( joint.x, -1.0, 0.463, px.x ), 1.0 - bBand( joint.y, -1.0, 0.198, px.y ) );
+			wall *= ( 0.95 + 0.1 * bHash( vec2( course, floor( vU / 0.95 + 0.5 * mod( course, 2.0 ) ) ) ) ) * mix( 1.0, 0.62, groove );
+		}
+		// zoccolo
+		wall = mix( wall, mix( wall, vec3( 0.30, 0.285, 0.26 ), 0.7 ), bBand( y, -10.0, modern ? 0.3 : 0.62, px.y ) );
+		vec3 c = wall;
+
+		// fasce di pietra e loro ombra
+		if ( rich && crown ) {
+			c = mix( c, stone, max( bBand( y, ${f(cellH - 0.13)}, ${f(cellH + 0.09)}, px.y ), bBand( y, top - 0.46, top + 1.0, px.y ) ) );
+			localSun *= bLedge( vec2( 0.0, y ), ${f(cellH - 0.05)}, 1e3, 0.08, l, soft ) * bLedge( vec2( 0.0, y ), top - 0.12, 1e3, 0.36, l, soft );
+			c *= 1.0 - 0.22 * exp( - max( ${f(cellH - 0.13)} - y, 0.0 ) / 0.12 ) * step( y, ${f(cellH - 0.13)} ) - 0.3 * exp( - max( top - 0.46 - y, 0.0 ) / 0.3 ) * step( y, top - 0.46 );
+		} else c *= mix( 0.82, 1.0, smoothstep( 0.0, 0.9, top - y ) );
+
+		// cella della griglia
+		vec2 cell = vec2( vU / ${f(cellW)}, y / ${f(cellH)} );
+		vec2 ci = floor( cell );
+		float index = ci.y * cols + ci.x;
+		bool valid = ci.x > -0.5 && ci.x < cols - 0.5 && ci.y > -0.5 && ( index < 95.5 ? bValid( index, vCells ) : ci.y * ${f(cellH)} + ${f(FACADE.storey)} < top );
+		if ( valid ) {
+			vec2 q = ( cell - ci - vec2( 0.5, 0.0 ) ) * vec2( ${f(cellW)}, ${f(cellH)} ) - vec2( 0.0, ${f(center)} );
+			float r1 = bCell( ci, key );
+			float r2 = fract( r1 * 57.31 + 0.37 );
+			float r3 = fract( r1 * 191.7 + 0.71 );
+			bool ground = ci.y < 0.5;
+			bool isEntry = ground && abs( ci.x - doorCol ) < 0.5;
+			bool isShop = ground && shops && ! isEntry;
+			bool balcony = bBalcony( ci, k, H );
+			bool blind = ! isEntry && ! isShop && ! balcony && r1 < ${f(FACADE.closed)};
+			vec3 shutter = modern ? vec3( 0.50, 0.48, 0.43 ) : bShutterColor( k );
+
+			vec2 h = vec2( ${f(hw)}, ${f(hh)} );
+			float mid = 0.0;
+			float depth = 0.17;
+			if ( balcony ) { h.y = ${f((center + hh - doorLo) / 2)}; mid = ${f((hh + doorLo - center) / 2)}; }
+			if ( isShop ) { h = vec2( ${f(shop.hw)}, ${f((shop.hi - shop.lo) / 2)} ); mid = ${f((shop.hi + shop.lo) / 2 - center)}; depth = 0.24; }
+			if ( isEntry ) { h = vec2( ${f(entry.hw)}, ${f(entry.hi / 2)} ); mid = ${f(entry.hi / 2 - center)}; depth = 0.05; }
+			if ( blind ) depth = modern ? 0.10 : 0.02;
+			vec2 p = q - vec2( 0.0, mid );
+
+			// attorno all'apertura: cornice, davanzale, cimasa, persiane aperte
+			if ( isShop ) {
+				c = mix( c, stone, bBox( vec2( p.x, q.y ), vec2( 1.395, ${f(center)} ), px ) );
+				c = mix( c, bShopColor( k ), bBand( q.y, ${f(shop.hi - center + 0.05)}, ${f(shop.hi - center + 0.31)}, px.y ) );
+				localSun *= bLedge( q, ${f(shop.hi - center)}, 1.39, 0.1, l, soft );
+			} else if ( ! modern ) {
+				float frame = isEntry ? 0.225 : 0.12;
+				c = mix( c, stone, bBox( p - vec2( 0.0, 0.5 * frame ), h + vec2( frame, 0.5 * frame ), px ) );
+				localSun *= bLedge( p, h.y + frame, h.x + frame, 0.05, l, soft );
+				if ( ! balcony && ! isEntry ) {
+					c = mix( c, stone, bBox( p + vec2( 0.0, h.y + 0.04 ), vec2( h.x + 0.18, 0.04 ), px ) );
+					localSun *= bLedge( p, - h.y - 0.01, h.x + 0.18, 0.15, l, soft );
+					c *= 1.0 - 0.25 * step( p.y, - h.y - 0.08 ) * step( abs( p.x ), h.x + 0.18 ) * exp( min( p.y + h.y + 0.08, 0.0 ) / 0.1 );
+					if ( rich ) {
+						c = mix( c, stone, max( bBox( p - vec2( 0.0, h.y + 0.14 ), vec2( h.x + 0.14, 0.14 ), px ), bBox( p - vec2( 0.0, h.y + 0.35 ), vec2( h.x + 0.24, 0.08 ), px ) ) );
+						localSun *= bLedge( p, h.y + 0.36, h.x + 0.24, 0.19, l, soft );
+					}
+				}
+				if ( bShutters( k ) && ! blind && ! isEntry ) {
+					vec2 leaf = vec2( abs( p.x ) - h.x - 0.4175, p.y );
+					float on = bBox( leaf, vec2( 0.2825, h.y ), px );
+					float slats = fract( p.y / 0.085 );
+					float louver = bBox( vec2( leaf.x, abs( leaf.y ) - 0.5 * h.y ), vec2( 0.2275, 0.5 * h.y - 0.06 ), px ) * ( 1.0 - smoothstep( 0.02, 0.05, px.y ) );
+					// l'ombra del battente, che sta a 8 cm dal muro
+					vec2 shade = p + back * 0.08;
+					localSun *= 1.0 - bBox( vec2( abs( shade.x ) - h.x - 0.4175, shade.y ), vec2( 0.2825, h.y ), vec2( soft ) ) * ( 1.0 - on );
+					c = mix( c, shutter * mix( 0.92, mix( 1.0, 0.4, slats ), louver ), on );
+				}
+			} else c = mix( c, vec3( 0.42 ), bBox( p + vec2( 0.0, h.y + 0.02 ), vec2( h.x + 0.05, 0.02 ), px ) );
+
+			float opening = bBox( p, h, px );
+			if ( opening > 0.0 ) {
+				// dallo spigolo del muro al serramento: o si arriva in fondo o si incontra una spalletta
+				vec2 pd = p + slope * depth;
+				float reach = bBox( pd, h, px );
+				vec2 t = ( sign( slope ) * h - p ) / ( slope + vec2( 1e-4 ) );
+				bool flatSide = abs( t.y ) < abs( t.x ); // davanzale o architrave
+				float at = min( min( abs( t.x ), abs( t.y ) ), depth );
+				vec3 reveal = ( modern ? wall : mix( wall, stone, flatSide ? 0.8 : 0.15 ) ) * ( flatSide ? ( slope.y < 0.0 ? 0.95 : 0.42 ) : 0.68 ) * mix( 1.0, 0.7, at / depth );
+				vec2 lit = mix( p + slope * at, pd, reach ) + back * mix( at, depth, reach );
+				float sunIn = bBox( lit, h, vec2( soft ) );
+
+				vec3 inner;
+				float glass = 0.0;
+				if ( isEntry ) {
+					vec2 panel = abs( vec2( abs( p.x ) - 0.36, mod( p.y + 0.35, 0.72 ) - 0.36 ) );
+					inner = p.y > 0.86 ? vec3( 0.02 ) : vec3( 0.125, 0.052, 0.022 ) * mix( 0.65, 1.0, bBox( panel, vec2( 0.25, 0.29 ), px * 2.0 ) );
+				} else if ( blind ) {
+					float rib = modern ? fract( pd.y / 0.05 ) : fract( p.y / 0.085 );
+					inner = shutter * mix( 0.72, mix( 1.0, modern ? 0.72 : 0.4, rib ), 1.0 - smoothstep( 0.02, 0.05, px.y ) );
+				} else {
+					// serramento
+					float edge = isShop ? 0.05 : 0.06;
+					float bars = 1.0 - bBox( pd, h - edge, px );
+					bars = max( bars, isShop ? bBox( vec2( abs( pd.x ) - h.x / 3.0, pd.y ), vec2( 0.02, h.y ), px ) : bBox( pd, vec2( 0.05, h.y ), px ) );
+					vec3 frameColor = isShop ? vec3( 0.045 ) : modern ? vec3( 0.10, 0.10, 0.105 ) : mod( k + 0.5, 6.0 ) < 1.0 ? vec3( 0.14, 0.07, 0.035 ) : vec3( 0.72, 0.71, 0.67 );
+					// stanza, poi tende: ai lati con le pieghe, un velo intero, o una tenda a rullo a metà
+					vec2 room = isShop ? vec2( 1.4, 1.5 ) : vec2( 1.7, 1.35 );
+					inner = bRoom( pd + slope * 0.1, slope, max( room, h + 0.05 ), isShop ? 5.0 : 3.6, r3 ) * ( isShop ? 2.6 : 1.0 );
+					if ( ! isShop ) {
+						vec2 pc = pd + slope * 0.12;
+						float folds = 0.78 + 0.22 * sin( pc.x * 62.0 + 3.0 * sin( pc.x * 9.0 + r2 * 20.0 ) );
+						float cloth = r2 < 0.42 ? smoothstep( 0.0, 0.02, abs( pc.x ) - h.x * ( 0.3 + 0.5 * r3 ) ) : r2 < 0.62 ? 0.8 : r2 < 0.75 ? smoothstep( 0.0, 0.01, pc.y + h.y * ( 1.2 * r3 - 0.7 ) ) : 0.0;
+						vec3 fabric = mix( vec3( 0.50, 0.47, 0.41 ), vec3( 0.42, 0.36, 0.27 ), step( 0.7, r3 ) ) * mix( folds, 1.0, step( 0.62, r2 ) );
+						inner = mix( inner, fabric * 0.62, cloth * 0.92 );
+					}
+					glass = 1.0 - bars;
+					bTilt = ( vec2( fract( r1 * 83.0 + step( 0.0, pd.x ) * 0.43 ), fract( r1 * 37.0 + step( 0.0, pd.x ) * 0.19 ) ) - 0.5 ) * 0.035;
+					inner = mix( inner, frameColor, bars );
+					// il telaio sporge dal vetro: lungo il bordo resta un filo d'ombra
+					inner *= mix( 0.6, 1.0, smoothstep( 0.0, 0.05, min( h.x - edge - abs( pd.x ), h.y - edge - pd.y ) + bars ) );
+				}
+				c = mix( c, mix( reveal, inner, reach ), opening );
+				localSun = mix( localSun, sunIn, opening );
+				bGlass = opening * reach * glass * detail;
+				bTilt *= bGlass;
+			}
+		}
+		plain = mix( plain, vec3( 0.16, 0.18, 0.20 ), 0.2 );
+		wall = mix( plain, c, detail );
+		localSun = mix( 1.0, localSun, detail );
+	} else wall = mix( plain, vec3( 0.16, 0.18, 0.20 ), 0.2 ); // da lontano resta il colore medio della facciata
+	// verso il piede un po' più scuro: lì la luce del cielo arriva meno
+	diffuseColor.rgb = wall * mix( 0.8, 1.0, smoothstep( 0.0, 3.0, y ) );
+	bRough = mix( 0.9, 0.05, bGlass );
 }
 `;
 
@@ -250,7 +370,7 @@ export class BuildingLod {
 	private tiles: TilesRenderer;
 	private frame: GeoFrame;
 	private queue: TileLod[] = [];
-	private stats = { built: 0, ms: 0, prepared: 0, prepareMs: 0 };
+	private stats = { built: 0, ms: 0, prepared: 0, prepareMs: 0, walls: 0, wallsMs: 0 };
 	private smooth: MeshStandardMaterial;
 	private flat: MeshStandardMaterial;
 	private ground: MeshStandardMaterial;
@@ -278,7 +398,15 @@ export class BuildingLod {
 						.replace('#include <common>', `#include <common>${FRAGMENT_PARS}`)
 						.replace('#include <color_fragment>', FRAGMENT_MAIN)
 						.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = bRough;')
-						.replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = bMetal;');
+						.replace(
+							'#include <normal_fragment_maps>',
+							'#include <normal_fragment_maps>\nnormal = normalize( normal + mat3( viewMatrix ) * vec3( vAlong.x * bTilt.x, bTilt.y, vAlong.y * bTilt.x ) );',
+						)
+						// doppio vetro: riflette un po' più di una superficie sola
+						.replace(
+							'#include <lights_physical_fragment>',
+							'#include <lights_physical_fragment>\nmaterial.specularColorBlended = mix( material.specularColorBlended, vec3( 0.20 ), bGlass );',
+						);
 				},
 			);
 			m.dispose = () => {};
@@ -434,12 +562,16 @@ gl_Position = projectionMatrix * mvPosition;`,
 			}
 		}
 		const seed = te[12] * 0.013 + te[14] * 0.029;
+		const bareIds = bareBuildings((scene as Object3D & { batchTable?: Parameters<typeof bareBuildings>[0] }).batchTable);
+		const bare = new Set<string>();
 		for (let v = 0; v < vCount; v++) {
 			const r = range.get(batch[v])!;
 			const h = Math.sin(batch[v] * 12.9898 + seed) * 43758.5453;
 			info[v * 4] = r.min;
 			info[v * 4 + 1] = r.max - r.min;
 			info[v * 4 + 2] = h - Math.floor(h);
+			// compresso da Draco, il numero arriva come 10,0007 o 0,9993
+			if (bareIds.delete(Math.round(batch[v]))) bare.add(buildingKey(Math.floor(info[v * 4 + 2] * 4096 + 0.5), info[v * 4]));
 			info[v * 4 + 3] = nor[v * 3] * up.x + nor[v * 3 + 1] * up.y + nor[v * 3 + 2] * up.z > ROOF_UP ? 1 : 0;
 		}
 		geom.setAttribute('aLv', new BufferAttribute(lv, 2));
@@ -459,6 +591,8 @@ gl_Position = projectionMatrix * mvPosition;`,
 			hidden0: 0,
 			onGpu0: true,
 			tint: 'todo',
+			walls: null,
+			bare,
 			slab: null,
 			positions: pos,
 			indices: idx,
@@ -565,6 +699,16 @@ gl_Position = projectionMatrix * mvPosition;`,
 		}
 	}
 
+	/** Trova i muri di un tile e la griglia delle loro finestre. */
+	private findWalls(t: TileLod) {
+		const t0 = performance.now();
+		const mesh = t.meshes[0]!;
+		mesh.updateWorldMatrix(true, false); // un tile appena arrivato non è ancora stato disegnato
+		t.walls = findWalls(mesh, (x, z) => this.frame.groundY(x, z), t.bare);
+		this.stats.walls++;
+		this.stats.wallsMs += performance.now() - t0;
+	}
+
 	/** Sceglie il livello di ogni tile in base alla distanza dalla camera. */
 	update(cameraPos: Vector3, dt = 1 / 60) {
 		let changed = false;
@@ -572,6 +716,8 @@ gl_Position = projectionMatrix * mvPosition;`,
 		queue.length = 0;
 		let toTint: TileLod | undefined;
 		let toTintD = TINT_WITHIN;
+		let toGrid: TileLod | undefined;
+		let toGridD = WALLS_WITHIN;
 		for (const scene of this.tiles.group.children) {
 			const t = scene.userData.lod as TileLod | undefined;
 			const sphere = scene.userData.sphere as Sphere | undefined;
@@ -591,6 +737,10 @@ gl_Position = projectionMatrix * mvPosition;`,
 			if (t.tint === 'todo' && d < toTintD) {
 				toTint = t;
 				toTintD = d;
+			}
+			if (!t.walls && d < toGridD) {
+				toGrid = t;
+				toGridD = d;
 			}
 			if (!t.meshes[want]) {
 				queue.push(t);
@@ -614,6 +764,7 @@ gl_Position = projectionMatrix * mvPosition;`,
 			}
 		}
 
+		if (toGrid) this.findWalls(toGrid);
 		if (toTint && !this.tinting) void this.tint(toTint);
 
 		if (!this.ready || !queue.length) return changed;

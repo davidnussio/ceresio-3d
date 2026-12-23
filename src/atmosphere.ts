@@ -184,6 +184,10 @@ const CASCADES_IN_PLACE = /* glsl */ `#if defined( USE_SHADOWMAP ) && defined( C
 			#pragma unroll_loop_end
 		}
 		directLight.color *= csmShadow;
+		#ifdef LOCAL_SUN
+			// ombre calcolate dal materiale stesso, per esempio quella di un davanzale (src/buildingLod.ts)
+			directLight.color *= localSun;
+		#endif
 		RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
 	#elif defined( USE_SHADOWMAP ) && defined( CSM_FADE )`;
 
