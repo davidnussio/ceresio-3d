@@ -15,6 +15,7 @@ import type { Lit } from './atmosphere';
 import { backdropMaterial, HYSTERESIS, NEAR, type TileLod } from './buildingLod';
 import type { GeoFrame } from './geo';
 import type { Ortho } from './ortho';
+import { fetchData, isPermanent, newAttempts, PermanentError, recordFailure, retryDue, untilRetry, type Attempts } from './retry';
 
 /**
  * Fondale degli edifici: tutti gli edifici dell'area, semplificati e preparati con i dati
@@ -54,6 +55,7 @@ interface Level {
 	name: LevelName;
 	triangles: number; // 0: il km² non ha edifici a questo livello
 	state: 'none' | 'loading' | 'ready' | 'failed';
+	attempts: Attempts; // dopo un download fallito: quando riprovare
 	mesh: Mesh | null;
 	starts: Uint32Array | null; // primo indice di ogni tile
 	indices: number;
@@ -93,6 +95,7 @@ export function tileKey(url: string, rootUrl: string) {
 export class Backdrop {
 	/** Da mettere in scena: i km² sono già in coordinate della scena. */
 	readonly group = new Group();
+	/** `failed`: i livelli che in questo momento non si sono caricati, in attesa di un nuovo tentativo o per sempre. */
 	readonly stats = { cells: 0, far: 0, mid: 0, triangles: 0, failed: 0 };
 
 	private frame: GeoFrame;
@@ -102,6 +105,7 @@ export class Backdrop {
 	private cells: Cell[] = [];
 	private byKey = new Map<string, BakedTile>();
 	private byLod = new Map<TileLod, BakedTile>();
+	private live = new Map<TileLod, string>(); // i tile completi caricati e la loro chiave, anche quelli arrivati prima dell'indice
 	private loading = 0;
 	private indexed = false;
 	private visible = false; // la scena si vede: da qui in poi un km² di `far` appena arrivato sale dal terreno
@@ -121,39 +125,53 @@ export class Backdrop {
 	}
 
 	private async loadIndex() {
-		try {
-			const res = await fetch(this.frame.dataUrl('buildings/index.json'));
-			if (!res.ok) throw new Error(`${res.status}`);
-			const index = (await res.json()) as Index;
-			if (index.format !== FORMAT) throw new Error(`formato ${index.format}`);
-			await MeshoptDecoder.ready;
-			const level = (name: LevelName, triangles: number): Level => ({ name, triangles, state: 'none', mesh: null, starts: null, indices: 0 });
-			for (const entry of index.cells) {
-				const cell: Cell = {
-					id: entry.id,
-					sphere: new Sphere(),
-					tiles: [],
-					far: level('far', entry.far),
-					mid: level('mid', entry.mid),
-					shown: null,
-					dirty: false,
-					nearCount: 0,
-					idle: 0,
-					rise: null,
-				};
-				for (const [key, x, y, z, radius] of entry.tiles) {
-					const tile: BakedTile = { sphere: new Sphere(new Vector3(x, y, z), radius), cell, lod: null, near: false };
-					cell.tiles.push(tile);
-					this.byKey.set(key, tile);
+		const attempts = newAttempts();
+		for (;;) {
+			try {
+				const res = await fetchData(this.frame.dataUrl('buildings/index.json'));
+				const index = (await res.json()) as Index;
+				if (index.format !== FORMAT) throw new PermanentError(`formato ${index.format}`);
+				await MeshoptDecoder.ready;
+				const level = (name: LevelName, triangles: number): Level => ({ name, triangles, state: 'none', attempts: newAttempts(), mesh: null, starts: null, indices: 0 });
+				const cells: Cell[] = [];
+				const byKey = new Map<string, BakedTile>();
+				for (const entry of index.cells) {
+					const cell: Cell = {
+						id: entry.id,
+						sphere: new Sphere(),
+						tiles: [],
+						far: level('far', entry.far),
+						mid: level('mid', entry.mid),
+						shown: null,
+						dirty: false,
+						nearCount: 0,
+						idle: 0,
+						rise: null,
+					};
+					for (const [key, x, y, z, radius] of entry.tiles) {
+						const tile: BakedTile = { sphere: new Sphere(new Vector3(x, y, z), radius), cell, lod: null, near: false };
+						cell.tiles.push(tile);
+						byKey.set(key, tile);
+					}
+					cell.sphere.copy(cell.tiles[0].sphere);
+					for (const tile of cell.tiles) cell.sphere.union(tile.sphere);
+					cells.push(cell);
 				}
-				cell.sphere.copy(cell.tiles[0].sphere);
-				for (const tile of cell.tiles) cell.sphere.union(tile.sphere);
-				this.cells.push(cell);
+				this.cells = cells;
+				this.byKey = byKey;
+				this.stats.cells = cells.length;
+				// i tile completi arrivati prima dell'indice: da qui in poi il fondale sa di non doverli ridisegnare
+				for (const [lod, key] of this.live) this.link(key, lod);
+				break;
+			} catch (err) {
+				// senza fondale restano i soli tile vicini: la pagina funziona, ma la città lontana manca
+				if (recordFailure(attempts, err)) {
+					console.warn(isPermanent(attempts) ? 'Fondale degli edifici non caricato: esegui "pnpm prepare-data"' : 'Fondale degli edifici non caricato: riprovo', err);
+				}
+				this.indexed = true; // la scena parte lo stesso, senza aspettare il fondale
+				if (isPermanent(attempts)) return;
+				await untilRetry(attempts);
 			}
-			this.stats.cells = this.cells.length;
-		} catch (err) {
-			// senza fondale restano i soli tile vicini: la pagina funziona, ma la città lontana manca
-			console.warn('Fondale degli edifici non caricato: esegui "pnpm prepare-data"', err);
 		}
 		this.indexed = true;
 	}
@@ -162,12 +180,11 @@ export class Backdrop {
 		level.state = 'loading';
 		this.loading++;
 		try {
-			const res = await fetch(this.frame.dataUrl(`buildings/${level.name}-${cell.id}.bin`));
-			if (!res.ok) throw new Error(`${res.status}`);
+			const res = await fetchData(this.frame.dataUrl(`buildings/${level.name}-${cell.id}.bin`));
 			if (!res.body) throw new Error('risposta vuota');
 			const bytes = new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 			const view = new DataView(bytes.buffer);
-			if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== FORMAT) throw new Error('formato non riconosciuto');
+			if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== FORMAT) throw new PermanentError('formato non riconosciuto');
 			const vertexCount = view.getUint32(8, true);
 			const indexCount = view.getUint32(12, true);
 			const vertexBytes = view.getUint32(16, true);
@@ -208,6 +225,7 @@ export class Backdrop {
 			level.starts = starts;
 			level.indices = indexCount;
 			level.state = 'ready';
+			level.attempts.failures = 0;
 			this.stats[level.name]++;
 			this.stats.triangles += indexCount / 3;
 			if (level.name === 'far' && this.visible) {
@@ -217,12 +235,20 @@ export class Backdrop {
 				cell.rise = { uniform, material, t: 0 };
 			}
 		} catch (err) {
+			// resta senza questo livello finché `update` non lo rimette in coda (vedi src/retry.ts)
 			level.state = 'failed';
 			this.stats.failed++;
-			console.warn(`Fondale ${level.name} di ${cell.id} non caricato`, err);
+			if (recordFailure(level.attempts, err)) {
+				console.warn(`Fondale ${level.name} di ${cell.id} non caricato${isPermanent(level.attempts) ? '' : ': riprovo'}`, err);
+			}
 		} finally {
 			this.loading--;
 		}
+	}
+
+	private revive(level: Level) {
+		level.state = 'none';
+		this.stats.failed--;
 	}
 
 	private drop(cell: Cell) {
@@ -260,6 +286,11 @@ export class Backdrop {
 
 	/** Un tile completo è arrivato: se il fondale lo conosce, da qui in poi decide lui quando si vede. */
 	attach(key: string, lod: TileLod) {
+		this.live.set(lod, key);
+		this.link(key, lod);
+	}
+
+	private link(key: string, lod: TileLod) {
 		const tile = this.byKey.get(key);
 		if (!tile) return;
 		tile.lod = lod;
@@ -269,6 +300,7 @@ export class Backdrop {
 	}
 
 	detach(lod: TileLod) {
+		this.live.delete(lod);
 		const tile = this.byLod.get(lod);
 		if (!tile) return;
 		this.byLod.delete(lod);
@@ -298,9 +330,14 @@ export class Backdrop {
 		const queue = this.queue;
 		queue.length = 0;
 		let pending = 0;
+		const now = performance.now();
 		for (const cell of this.cells) {
 			const d = Math.max(0, cell.sphere.center.distanceTo(cameraPos) - cell.sphere.radius);
 			const { far, mid } = cell;
+
+			// un download fallito torna in coda quando è ora di riprovare
+			if (far.state === 'failed' && retryDue(far.attempts, now)) this.revive(far);
+			if (mid.state === 'failed' && retryDue(mid.attempts, now)) this.revive(mid);
 
 			// download: prima il più vicino; a pari distanza `far`, che è quello che riempie l'orizzonte
 			if (far.state === 'none' && far.triangles) queue.push({ cell, level: far, d });

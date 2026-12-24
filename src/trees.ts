@@ -32,6 +32,7 @@ import type { Lit } from './atmosphere';
 import type { GeoFrame } from './geo';
 import treeUrl from './models/albero.glb?url';
 import { ORTHO_GLSL, type Ortho } from './ortho';
+import { fetchData, isPermanent, newAttempts, PermanentError, recordFailure, retryDue, untilRetry, type Attempts } from './retry';
 
 /**
  * Alberi: posizione e altezza di ogni albero dell'area vengono dal tileset swisstopo della vegetazione,
@@ -187,6 +188,7 @@ interface Cell {
 	n: number;
 	sphere: Sphere;
 	state: 'none' | 'loading' | 'ready' | 'failed';
+	attempts: Attempts; // dopo un download fallito: quando riprovare
 	data: Uint8Array | null;
 	offsets: Uint32Array | null; // dove cominciano gli alberi di ogni riquadro
 	patches: Patch[];
@@ -549,29 +551,37 @@ export function createTrees(
 	const ground = (e: number, n: number, out: Vector3) => frame.toLocal(e, n, frame.heightAt(e, n), out);
 
 	void (async () => {
-		try {
-			const res = await fetch(frame.dataUrl('trees/index.json'));
-			if (!res.ok) throw new Error(`${res.status}`);
-			const index = (await res.json()) as TreeIndex;
-			if (index.format !== FORMAT) throw new Error(`formato ${index.format}`);
-			blocks = index.blocks;
-			heightStep = index.heightStep;
-			const side = 1000 / blocks;
-			for (const id of Object.keys(index.cells)) {
-				const [e, n] = id.split('_').map((v) => +v * 1000);
-				const cell: Cell = { e, n, sphere: new Sphere(ground(e + 500, n + 500, new Vector3()), 900), state: 'none', data: null, offsets: null, patches: [] };
-				// zolle di PATCH × PATCH riquadri; la sfera vera arriva con gli alberi
-				for (let py = 0; py < blocks; py += PATCH)
-					for (let px = 0; px < blocks; px += PATCH) {
-						const list: number[] = [];
-						for (let y = py; y < py + PATCH; y++) for (let x = px; x < px + PATCH; x++) list.push(y * blocks + x);
-						const half = (PATCH * side) / 2;
-						cell.patches.push({ sphere: new Sphere(ground(e + px * side + half, n + py * side + half, new Vector3()), half * 1.6), blocks: list, count: 0, meshes: null, close: [], live: 0 });
-					}
-				cells.push(cell);
+		const attempts = newAttempts();
+		for (;;) {
+			try {
+				const res = await fetchData(frame.dataUrl('trees/index.json'));
+				const index = (await res.json()) as TreeIndex;
+				if (index.format !== FORMAT) throw new PermanentError(`formato ${index.format}`);
+				blocks = index.blocks;
+				heightStep = index.heightStep;
+				const side = 1000 / blocks;
+				for (const id of Object.keys(index.cells)) {
+					const [e, n] = id.split('_').map((v) => +v * 1000);
+					const cell: Cell = { e, n, sphere: new Sphere(ground(e + 500, n + 500, new Vector3()), 900), state: 'none', attempts: newAttempts(), data: null, offsets: null, patches: [] };
+					// zolle di PATCH × PATCH riquadri; la sfera vera arriva con gli alberi
+					for (let py = 0; py < blocks; py += PATCH)
+						for (let px = 0; px < blocks; px += PATCH) {
+							const list: number[] = [];
+							for (let y = py; y < py + PATCH; y++) for (let x = px; x < px + PATCH; x++) list.push(y * blocks + x);
+							const half = (PATCH * side) / 2;
+							cell.patches.push({ sphere: new Sphere(ground(e + px * side + half, n + py * side + half, new Vector3()), half * 1.6), blocks: list, count: 0, meshes: null, close: [], live: 0 });
+						}
+					cells.push(cell);
+				}
+				break;
+			} catch (err) {
+				if (recordFailure(attempts, err)) {
+					console.warn(isPermanent(attempts) ? 'Alberi non caricati: esegui "pnpm prepare-data"' : 'Alberi non caricati: riprovo', err);
+				}
+				indexed = true; // la scena parte lo stesso, senza aspettare gli alberi
+				if (isPermanent(attempts)) return;
+				await untilRetry(attempts);
 			}
-		} catch (err) {
-			console.warn('Alberi non caricati: esegui "pnpm prepare-data"', err);
 		}
 		indexed = true;
 	})();
@@ -580,8 +590,7 @@ export function createTrees(
 		cell.state = 'loading';
 		loading++;
 		try {
-			const res = await fetch(frame.dataUrl(`trees/${cell.e / 1000}_${cell.n / 1000}.bin`));
-			if (!res.ok) throw new Error(`${res.status}`);
+			const res = await fetchData(frame.dataUrl(`trees/${cell.e / 1000}_${cell.n / 1000}.bin`));
 			const data = new Uint8Array(await res.arrayBuffer());
 			// in testa quanti alberi ha ogni riquadro, poi tre byte per albero
 			const counts = new DataView(data.buffer);
@@ -593,10 +602,14 @@ export function createTrees(
 			cell.offsets = offsets;
 			for (const patch of cell.patches) patch.count = patch.blocks.reduce((sum, b) => sum + (offsets[b + 1] - offsets[b]) / 3, 0);
 			cell.state = 'ready';
+			cell.attempts.failures = 0;
 			stats.cells++;
 		} catch (err) {
+			// il km² resta senza alberi finché `update` non lo rimette in coda (vedi src/retry.ts)
 			cell.state = 'failed';
-			console.warn('Alberi di un km² non caricati', err);
+			if (recordFailure(cell.attempts, err)) {
+				console.warn(`Alberi di ${cell.e / 1000}_${cell.n / 1000} non caricati${isPermanent(cell.attempts) ? '' : ': riprovo'}`, err);
+			}
 		} finally {
 			loading--;
 		}
@@ -737,6 +750,7 @@ export function createTrees(
 			let shadows = refresh;
 			for (const cell of cells) {
 				const d = cell.sphere.center.distanceTo(cam) - cell.sphere.radius;
+				if (cell.state === 'failed' && retryDue(cell.attempts, start)) cell.state = 'none'; // è ora di riprovare
 				if (cell.state === 'none' && d < range + LOAD_MARGIN) queue.push({ cell, d });
 				if ((cell.state === 'none' || cell.state === 'loading') && d < range) pending++;
 				if (cell.state !== 'ready' || d > range + DROP_MARGIN + 400) continue;

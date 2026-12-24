@@ -242,6 +242,12 @@ All'avvio la scena gira dietro la schermata di caricamento e si mostra quando at
 fondale, alberi a portata, tile completi dei dintorni con le loro finestre (al massimo 8 secondi di attesa).
 Un km² del livello a 4 m arrivato dopo, su una connessione lenta, sale dal terreno invece di comparire.
 
+Se la rete cade mentre un file del fondale o degli alberi si scarica, la pagina riprova da sola
+(`src/retry.ts`): dopo 2, 5 e 15 secondi, poi ogni minuto, e subito quando il browser segnala che la rete è
+tornata. Vale anche per i due indici: se mancano la scena parte lo stesso con i soli tile vicini e il resto
+arriva quando si riesce a scaricarlo. Un file che manca davvero (un 404) o in un formato diverso non si
+ritenta. In console compare un avviso per file, non uno per tentativo.
+
 Se swisstopo pubblica una versione nuova degli edifici il fondale resta quello preparato finché non lo si
 rigenera: i tile si riconoscono dal loro indirizzo senza la data, quindi continuano a corrispondere; un
 edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutto.
