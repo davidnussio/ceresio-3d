@@ -398,7 +398,8 @@ async function main() {
 	let revealed = false;
 	let quietFrames = 0; // frame di fila senza tile vicini in arrivo né finestre da preparare
 	let tilesSettled: (() => void) | null = null;
-	const warmup = ['performance', 'balanced', 'quality'] as const;
+	// MSAA 2× serve solo a Bilanciato: il suo buffer si prepara solo se è il profilo scelto.
+	const warmup = graphics.mode === 'balanced' ? (['performance', 'balanced', 'quality'] as const) : (['performance', 'quality'] as const);
 	let warm = 0;
 	let active = graphics.active;
 	let compact = graphics.compact;
@@ -421,7 +422,7 @@ async function main() {
 		}
 		model.update(dt);
 		camera.updateMatrixWorld();
-		const moved = revealed && graphics.update(camera, dt);
+		const moved = revealed && graphics.update(camera, dt, resolution.ratio > maxPixelRatio - 1e-6);
 		// Compila anche FXAA e prepara i buffer mentre la scena è coperta.
 		const prewarm = !revealed && !reference && warm < warmup.length;
 		post.select(prewarm ? warmup[warm++] : graphics.active);

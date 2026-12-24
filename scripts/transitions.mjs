@@ -57,21 +57,49 @@ export async function transitions(page) {
 			}
 			const scene = samples.filter(s => s.name === name);
 			log({name, switch:stats(scene.filter(s=>s.k<4).map(s=>s.ms)), stable:stats(scene.filter(s=>s.k>=4).map(s=>s.ms))});
-			// Movimento, pausa breve, ripresa e arresto a cadenza simulata: ripetibile anche sulle GPU veloci.
-			set('auto');
+			// Automatica a cadenza simulata: ripetibile anche sulle GPU veloci. `cost` dice quanti ms dura
+			// un frame in movimento con il profilo attivo.
 			let time = last;
-			for (const [count, step, moving] of [[80,16,false],[30,16,true],[12,16,false],[175,25,true],[100,16,false]]) {
-				for(let i=0;i<count;i++) {
-					if (moving) controls.yaw += .0006;
-					frameLoop(time += step);
-					const state = graphics.active + (graphics.compact ? '-short' : '');
-					if (automatic.at(-1)?.name !== name || automatic.at(-1)?.state !== state) automatic.push({name,state,time});
-					await tick();
+			const auto = async (label, cost, phases, expected) => {
+				set('quality');
+				set('auto');
+				const states = [];
+				for (const [seconds, moving, begin] of phases) {
+					begin?.();
+					for (let t = 0; t < seconds * 1000;) {
+						const step = moving ? cost() : 100;
+						if (moving) controls.yaw += .0006;
+						frameLoop(time += step);
+						t += step;
+						const state = graphics.active + (graphics.compact ? '-short' : '');
+						if (states.at(-1) !== state) {
+							states.push(state);
+							automatic.push({name, label, state, time});
+						}
+						await tick();
+					}
 				}
+				log({name, label, states});
+				if (states.join() !== expected) throw Error('Automatica, ' + label + ': ' + states);
+			};
+			if (name === 'bosco') {
+				const heavy = () => graphics.active !== 'performance' ? 25 : graphics.compact ? 16 : 22;
+				// La scheda grafica è il limite: FXAA, poi alberi ridotti. A camera ferma torna MSAA,
+				// le fasce restano; alla ripresa si riparte dal livello trovato, anche dopo una pausa lunga.
+				await auto('scena pesante', heavy, [[2, false], [8, true], [3, false], [3, true], [30, false], [2, true]],
+					'quality,performance,performance-short,quality-short,performance-short,quality-short,performance-short');
+				// La scena si alleggerisce: si risale un gradino alla volta.
+				let light = false;
+				await auto('scena che si alleggerisce', () => light ? 16 : heavy(),
+					[[1, false], [7, true], [20, true, () => { light = true; }]],
+					'quality,performance,performance-short,performance,quality');
+				// Frame limitati a 30 al secondo: FXAA non rende, si torna indietro e non si riprova subito.
+				await auto('schermo lento', () => 33, [[1, false], [12, true]], 'quality,performance,quality');
+				// Un frame su dieci dura 120 ms per un caricamento: la media è lenta, la scheda grafica no.
+				let count = 0;
+				await auto('scatti di caricamento', () => ++count % 10 ? 16 : 120, [[1, false], [8, true]], 'quality');
 			}
-			const states=automatic.filter(a=>a.name===name).map(a=>a.state);
-			log(states);
-			if (states.join() !== 'quality,balanced,performance,performance-short,quality') throw Error('Oscillazione in automatico: '+states);
+			set('auto');
 			// Fuori misura: stesso fotogramma, stessa luce e ombre. Verifica che
 			// tornando alla modalità originale nessuna immagine precedente rimanga nel buffer.
 			const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;

@@ -136,15 +136,27 @@ preferenza resta nel browser, anche cambiando città.
 | Qualità | MSAA 4× | 130 / 700 m |
 | Bilanciato | MSAA 2× | 130 / 700 m |
 | Prestazioni | FXAA | 90 / 400 m |
-| Automatica (predefinita) | secondo movimento e tempi dei frame | adattivi, 90 / 400 m su touch |
+| Automatica (predefinita) | MSAA 4×, FXAA in movimento quando serve | adattivi, 90 / 400 m su touch |
 
-In automatico la camera ferma usa Qualità. Dopo circa 100 ms di movimento passa a
-Bilanciato. Se due finestre consecutive di circa 0,9 s scendono sotto 55 fps, passa a
-FXAA. Se il rallentamento continua accorcia anche le fasce degli alberi. Durante il movimento
-prova a recuperare un livello alla volta dopo almeno 8 s a 59 fps o più. Dopo 0,9 s di
-quiete torna a Qualità. La risoluzione adattiva rimane attiva e in movimento interviene
-per ultima in automatico. Quando la GPU non supporta MSAA 2×, Bilanciato usa lo stesso
-filtro di Qualità. In assenza di MSAA compatibile si usa FXAA.
+In automatico (`src/graphics.ts`) la camera ferma usa MSAA 4×, e in movimento si resta lì
+finché il ritmo tiene. Se due finestre consecutive di circa 0,9 s di movimento scendono sotto
+55 fps si passa a FXAA; se il rallentamento continua, su desktop si accorciano anche le fasce
+degli alberi. La risoluzione adattiva interviene per ultima. Gli scatti isolati, come un frame
+lungo per un caricamento, non contano.
+
+Dopo ogni gradino si misura quanto è sceso il tempo per frame. Se è sceso meno dell'8% e il
+ritmo è ancora lento, il limite non è la scheda grafica (schermo a 50 Hz, frame limitati dal
+browser per risparmiare batteria, codice lento): il gradino si annulla e non si riprova per
+20 s, poi per il doppio, fino a 5 minuti.
+
+Il livello trovato resta dopo le pause. Dopo 0,9 s di quiete torna MSAA 4×, alla ripresa si
+riparte subito dal livello che serviva e le fasce degli alberi non si muovono a camera ferma.
+Dopo un teletrasporto si riparte da MSAA 4×. In movimento si prova a risalire di un gradino
+dopo 8 s a 59 fps o più; se la risalita non regge, la successiva aspetta il doppio, fino a
+60 s.
+
+Quando la GPU non supporta MSAA 2×, Bilanciato usa lo stesso filtro di Qualità. In assenza
+di MSAA compatibile si usa FXAA.
 
 Le fasce cambiano gradualmente in circa 1,5 s e la portata complessiva resta 2,2 km.
 Le ombre degli alberi vicini usano il modello completo. Per le sole ombre intermedie si
@@ -368,8 +380,9 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
   riflessi del sole e tone mapping ACES, sommati nell'ultimo passaggio. Il buffer con MSAA si scrive una
   volta sola: l'`EffectComposer` di three.js ci tornava sopra per aggiungere l'alone, e su una scheda grafica
   che lavora a riquadri (Apple, telefoni) riaprire un buffer multicampione vuol dire ricaricarlo per intero.
-  In Prestazioni il filtro FXAA lavora sui colori sRGB dopo ACES. I buffer dei diversi
-  profili sono preparati durante il caricamento per evitare allocazioni al primo cambio.
+  In Prestazioni il filtro FXAA lavora sui colori sRGB dopo ACES. I buffer di MSAA 4× e di
+  FXAA sono preparati durante il caricamento per evitare allocazioni al primo cambio; quello
+  di MSAA 2× serve solo a Bilanciato e si crea quando lo si sceglie.
   Il riflesso del lago si disegna prima della scena. L'alone parte da metà della
   risoluzione CSS e manca dove non c'è il supporto HDR. Il buffer di profondità è quello standard (piano
   vicino a 30 cm): quello logaritmico impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo
@@ -436,8 +449,9 @@ il confronto con le misure precedenti.
 
 Il test delle transizioni misura sul Brè e in centro 18 cambi manuali a scena in movimento
 per posizione. Confronta i primi quattro frame di ogni cambio con i 28 successivi a
-densità fissa. Verifica anche la sequenza automatica con tempi simulati, comprese
-una breve pausa e una fase a 40 fps. In una prova separata confronta i pixel
+densità fissa. Verifica anche la modalità automatica con tempi simulati in quattro casi:
+una scena pesante con pause brevi e lunghe, una scena che si alleggerisce, uno schermo
+fermo a 30 fps e una serie di scatti di caricamento. In una prova separata confronta i pixel
 dell'intero canvas a tempo fermo e quelli di una zona di 768 × 512 pixel durante
 una rotazione lenta. I campioni restano in `.cache/transitions-<timestamp>.json`.
 Una variazione dell'antialiasing può essere visibile anche in assenza di lampi o scatti.
