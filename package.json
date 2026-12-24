@@ -7,6 +7,11 @@
     "prepare-data": "node scripts/prepare-data.mjs",
     "anima": "node scripts/anima-modello.mjs",
     "dev": "vite",
+    "benchmark:transitions": "node scripts/benchmark.mjs --transitions",
+    "benchmark:quality": "node scripts/benchmark.mjs --quality",
+    "benchmark:trees": "node scripts/benchmark.mjs --trees",
+    "benchmark:components": "node scripts/benchmark.mjs --components",
+    "benchmark": "node scripts/benchmark.mjs",
     "build": "tsc --noEmit && vite build --base ./",
     "preview": "vite preview"
   },
@@ -19,6 +24,7 @@
   "devDependencies": {
     "@types/three": "^0.187.0",
     "geotiff": "^3.0.5",
+    "playwright-core": "^1.66.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
   }

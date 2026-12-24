@@ -280,6 +280,7 @@ export function buildTerrain(frame: GeoFrame, renderer: WebGLRenderer, lit: Lit,
 			for (const [key, attribute] of Object.entries(attributes)) geom.setAttribute(key, attribute);
 			geom.setIndex(index);
 			const mesh = new Mesh(geom, material);
+			if (import.meta.env.DEV) mesh.userData.top = ch.box.max.y;
 			mesh.name = `terrain_${ch.e / 1000}_${ch.n / 1000}_lod${li}${name}`;
 			mesh.castShadow = false; // l'ombra la fa la copia grossolana, vedi SHADOW_STEP
 			mesh.receiveShadow = true;

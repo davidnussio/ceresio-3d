@@ -6,8 +6,10 @@ import { createBuildings, withNearbyBuildingsOnly } from './buildings';
 import { BuildingCollider } from './collision';
 import { NavigatorControls } from './controls';
 import { dataUrl, decodeHeights, GeoFrame, type Meta } from './geo';
+import { createGraphics, reference } from './graphics';
 import { Minimap } from './minimap';
 import { UserModel } from './model';
+import { createOcclusion } from './occlusion';
 import { Ortho } from './ortho';
 import { PathTour, STYLES, type TourStyle } from './path';
 import { createPost } from './post';
@@ -116,7 +118,7 @@ async function main() {
 	scene.add(buildings.group, facades.group, backdrop.group);
 	// (su smartphone e tablet i livelli dettagliati degli alberi si fermano prima e fanno ombra solo i più vicini:
 	// lì costano i vertici, e in un bosco gli alberi sono la parte più pesante della scena)
-	const trees = createTrees(frame, camera, renderer, lit, ortho, handheld ? { farShadows: false, closeTo: 90, mediumTo: 400 } : undefined);
+	const trees = createTrees(frame, camera, renderer, lit, ortho, handheld ? { farShadows: false } : undefined);
 	trees.group.renderOrder = ORDER.trees;
 	scene.add(trees.group);
 	for (const group of [buildings.group, trees.group, facades.group, backdrop.group]) {
@@ -156,10 +158,13 @@ async function main() {
 	}
 
 	// Pannello per ora del giorno, meteo e foschia (tasto L)
-	const skyPanel = createAtmospherePanel(atmosphere);
+	const graphics = createGraphics(handheld);
 
 	// Resa finale in HDR: alone leggero sui riflessi del sole, poi tone mapping (src/post.ts)
 	const post = createPost(renderer, scene, camera);
+	const skyPanel = createAtmospherePanel(atmosphere, graphics, post);
+	const occlusion = import.meta.env.DEV ? createOcclusion(frame, city.lakeLevel ?? -Infinity, terrain.group, backdrop.group, trees.group) : null;
+	if (occlusion) occlusion.enabled = new URLSearchParams(location.search).get('occlusion') === '1';
 	const resizePost = () => post.setSize(innerWidth, innerHeight, renderer.getPixelRatio());
 	resizePost();
 
@@ -316,7 +321,7 @@ async function main() {
 		{ label: '✏️ Disegna un percorso', action: () => pressKey('KeyP') },
 		{ label: '🏢 Edifici sì / no', action: () => pressKey('KeyB') },
 		{ label: '🧍 Carica un modello .glb', action: () => model.pick() },
-		{ label: '🌤 Luce e meteo', action: () => skyPanel.toggle() },
+		{ label: '🌤 Luce, meteo e grafica', action: () => skyPanel.toggle() },
 		...CITIES.filter((c) => c !== city).map((c) => ({ label: `🏙 Vai a ${c.name}`, action: () => location.assign(cityUrl(c)) })),
 		{ label: '👁 Info sì / no', action: () => pressKey('KeyH') },
 		{
@@ -378,7 +383,7 @@ async function main() {
 
 	if (import.meta.env.DEV)
 		Object.assign(window, {
-			app: { scene, camera, renderer, terrain, buildings, buildingLod, backdrop, facades, frame, controls, collider, tour, atmosphere, ortho, trees, lake, post, model, resolution },
+			app: { graphics, occlusion, scene, camera, renderer, terrain, buildings, buildingLod, backdrop, facades, frame, controls, collider, tour, atmosphere, ortho, trees, lake, post, model, resolution },
 		});
 	loadingText.textContent = 'Carico edifici e alberi…';
 	performance.mark('scena');
@@ -393,6 +398,10 @@ async function main() {
 	let revealed = false;
 	let quietFrames = 0; // frame di fila senza tile vicini in arrivo né finestre da preparare
 	let tilesSettled: (() => void) | null = null;
+	const warmup = ['performance', 'balanced', 'quality'] as const;
+	let warm = 0;
+	let active = graphics.active;
+	let compact = graphics.compact;
 	const frameLoop = (timestamp?: number) => {
 		const began = performance.now();
 		resolution.begin();
@@ -412,6 +421,17 @@ async function main() {
 		}
 		model.update(dt);
 		camera.updateMatrixWorld();
+		const moved = revealed && graphics.update(camera, dt);
+		// Compila anche FXAA e prepara i buffer mentre la scena è coperta.
+		const prewarm = !revealed && !reference && warm < warmup.length;
+		post.select(prewarm ? warmup[warm++] : graphics.active);
+		if (active !== graphics.active || compact !== graphics.compact) {
+			resolution.profileChanged();
+			active = graphics.active;
+			compact = graphics.compact;
+		}
+		if (!reference) trees.profile(graphics.compact, post.samples > 0, dt);
+		skyPanel.syncProfile();
 		if (terrain.update(camera, innerHeight, renderer.getPixelRatio(), dt)) atmosphere.invalidate();
 		buildings.update();
 		if (backdrop.update(camera.position, dt)) atmosphere.invalidate();
@@ -436,8 +456,9 @@ async function main() {
 		ortho.update(dt, here.e, here.n, view.x, -view.z, height);
 		// il riflesso del lago prima della scena, non a metà
 		lake?.reflect(renderer, scene, camera);
-		post.render();
-		resolution.end(performance.now() - began, changed);
+		if (occlusion) occlusion.render(camera.position, post.render);
+		else post.render();
+		resolution.end(performance.now() - began, moved, graphics.allowLower || !moved);
 		if (!firstFrame) {
 			firstFrame = true;
 			performance.mark('primo-frame');

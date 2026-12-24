@@ -439,6 +439,7 @@ export function createAtmosphere(
 		csm.updateFrustums();
 		for (const light of csm.lights) {
 			const cam = light.shadow.camera;
+			cam.layers.enable(1); // alberi semplificati per le ombre e oggetti dietro i rilievi
 			const texel = (cam.right - cam.left) / shadowMapSize;
 			light.shadow.normalBias = texel * 1.8;
 			light.shadow.bias = (-texel * 0.6) / LIGHT_FAR;

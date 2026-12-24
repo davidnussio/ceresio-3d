@@ -1,4 +1,5 @@
 import { type Atmosphere, type AtmosphereSettings, DEFAULT_SETTINGS, HAZE_RANGE, visibility, WEATHER, type WeatherId } from './atmosphere';
+import { profiles, type Graphics, type Profile } from './graphics';
 import './atmospherePanel.css';
 
 const STORAGE_KEY = 'ceresio3d.atmosfera';
@@ -44,21 +45,21 @@ function saved(): Partial<AtmosphereSettings> {
  * «Scorri» fa passare le ore da sole, anche a pannello chiuso.
  * Le scelte restano in localStorage; «Predefinito» torna alla luce dell'ortofoto.
  */
-export function createAtmospherePanel(atmosphere: Atmosphere) {
+export function createAtmospherePanel(atmosphere: Atmosphere, graphics: Graphics, post: { readonly aa: string }) {
 	atmosphere.set(saved());
 
 	const toggleButton = el('button', document.body, '🌤', {
 		id: 'sky-toggle',
 		type: 'button',
-		title: 'Luce e meteo (L)',
-		'aria-label': 'Luce e meteo',
+		title: 'Luce, meteo e grafica (L)',
+		'aria-label': 'Luce, meteo e grafica',
 		'aria-expanded': 'false',
 		'aria-controls': 'sky-panel',
 	});
-	const panel = el('section', document.body, '', { id: 'sky-panel', 'aria-label': 'Luce e meteo', hidden: '' });
+	const panel = el('section', document.body, '', { id: 'sky-panel', 'aria-label': 'Luce, meteo e grafica', hidden: '' });
 
 	const header = el('header', panel);
-	el('h2', header, 'Luce e meteo');
+	el('h2', header, 'Luce, meteo e grafica');
 	const close = el('button', header, '✕', { type: 'button', class: 'close', 'aria-label': 'Chiudi' });
 
 	// Meteo: solo icone, il nome di quello scelto sta nel riepilogo in fondo
@@ -84,6 +85,20 @@ export function createAtmospherePanel(atmosphere: Atmosphere) {
 	const month = slider('Mese', 11, 1, (v) => ({ month: v + 1 }));
 	const haze = slider('Foschia', 100, 1, (v) => ({ haze: hazeFromSlider(v) }));
 	const clouds = slider('Nuvole', 100, 1, (v) => ({ clouds: v / 100 }));
+
+	const graphicsRow = el('label', panel, '', { class: 'graphics' });
+	el('span', graphicsRow, 'Grafica');
+	const select = el('select', graphicsRow, '', { id: 'graphics-profile' });
+	for (const [value, label] of Object.entries(profiles)) el('option', select, label, { value });
+	select.value = graphics.mode;
+	select.addEventListener('change', () => graphics.set(select.value as Profile));
+	const detail = el('div', panel, '', { class: 'graphics-detail' });
+	let lastProfile = '';
+	const syncProfile = () => {
+		if (panel.hidden) return;
+		const text = [profiles[graphics.active], post.aa, graphics.compact ? 'alberi ridotti' : ''].filter(Boolean).join(' · ');
+		if (text !== lastProfile) detail.textContent = lastProfile = text;
+	};
 
 	const footer = el('footer', panel);
 	const summary = el('p', footer, '', { 'aria-live': 'polite' });
@@ -174,5 +189,5 @@ export function createAtmospherePanel(atmosphere: Atmosphere) {
 	});
 
 	sync();
-	return { toggle };
+	return { toggle, syncProfile };
 }

@@ -96,6 +96,14 @@ export function createResolution(renderer: WebGLRenderer, max: number, apply: (r
 			settle = 20;
 			reset();
 		},
+		/** Non mescolare tempi misurati con profili diversi. */
+		profileChanged() {
+			trial = null;
+			slow = steady = 0;
+			probing = false;
+			settle = Math.max(settle, 20);
+			reset();
+		},
 		/** Da quando la scena si vede: prima i frame sono pieni di caricamenti. */
 		start() {
 			running = true;
@@ -109,7 +117,7 @@ export function createResolution(renderer: WebGLRenderer, max: number, apply: (r
 			if (open) gl.beginQuery(timer.TIME_ELAPSED_EXT, open);
 		},
 		/** Fine del frame. `jsMs`: tempo passato nel codice; `viewChanged`: la vista è cambiata in questo frame. */
-		end(jsMs: number, viewChanged: boolean) {
+		end(jsMs: number, viewChanged: boolean, allowLower = true) {
 			if (timer && open) {
 				gl.endQuery(timer.TIME_ELAPSED_EXT);
 				queries.push(open);
@@ -161,7 +169,7 @@ export function createResolution(renderer: WebGLRenderer, max: number, apply: (r
 			}
 			if (now > floorUntil) floor = min;
 
-			const lower = ratio - STEP >= floor - 1e-6;
+			const lower = allowLower && ratio - STEP >= floor - 1e-6;
 			const higher = ratio + STEP <= max + 1e-6;
 			// il limite è la scheda grafica se lo dice il timer oppure se il codice occupa poco del frame
 			const gpuBound = gpu !== null ? gpu > GPU_HIGH : js < 0.55 * avg;

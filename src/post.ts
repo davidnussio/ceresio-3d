@@ -10,6 +10,7 @@ import {
 	type WebGLRenderer,
 	WebGLRenderTarget,
 } from 'three';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 
 /**
@@ -77,13 +78,24 @@ void main() {
 	#include <colorspace_fragment>
 }`;
 
-export function createPost(renderer: WebGLRenderer, scene: Scene, camera: Camera) {
+export function createPost(renderer: WebGLRenderer, scene: Scene, camera: Camera, { samples = 4, bloom = true } = {}) {
 	// Senza buffer a virgola mobile (alcuni smartphone) si resta a 8 bit: niente alone sui riflessi.
 	const hdr = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
 	// L'antialiasing lo fa questo buffer (MSAA), non il canvas.
-	const target = new WebGLRenderTarget(1, 1, { type: hdr ? HalfFloatType : UnsignedByteType, samples: 4 });
+	const gl = renderer.getContext() as WebGL2RenderingContext;
+	const counts = (format: number): number[] => Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []);
+	const depth = counts(gl.DEPTH_COMPONENT24);
+	const supported = counts(hdr ? gl.RGBA16F : gl.RGBA8).filter(n => depth.includes(n));
+	const high = supported.includes(4) ? 4 : supported.includes(2) ? 2 : 0;
+	const balanced = supported.includes(2) ? 2 : high;
+	// I tre percorsi condividono bloom e composizione. Evita dispose e
+	// riallocazioni al primo movimento dopo una pausa.
+	const buffer = (n: number) => new WebGLRenderTarget(1, 1, { type: hdr ? HalfFloatType : UnsignedByteType, samples: n });
+	let target = buffer(samples);
+	const targets = new Map([[samples, target]]);
+	let useFXAA = false;
 	const small = () => new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
-	const glow = hdr ? LEVELS.map(() => ({ a: small(), b: small() })) : [];
+	const glow = hdr && bloom ? LEVELS.map(() => ({ a: small(), b: small() })) : [];
 
 	const material = (fragmentShader: string, uniforms: Record<string, { value: unknown }>, defines: Record<string, string> = {}) =>
 		new ShaderMaterial({ vertexShader: VERTEX, fragmentShader, uniforms, defines, depthTest: false, depthWrite: false, toneMapped: false });
@@ -92,9 +104,20 @@ export function createPost(renderer: WebGLRenderer, scene: Scene, camera: Camera
 	const output = material(
 		OUTPUT,
 		{ tScene: { value: target.texture }, ...Object.fromEntries(glow.map((g, i) => [`tGlow${i}`, { value: g.a.texture }])) },
-		hdr ? { GLOW: '' } : {},
+		glow.length ? { GLOW: '' } : {},
 	);
 	output.toneMapped = true; // l'unico passaggio che applica tone mapping ed esposizione del renderer
+	// FXAA opera dopo ACES su colori sRGB. Su un target intermedio Three
+	// non applica da solo le due conversioni usate per lo schermo.
+	const ldr = new WebGLRenderTarget(1, 1, { depthBuffer: false });
+	const encode = material(
+		'#include <tonemapping_pars_fragment>\n' + OUTPUT
+			.replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb = ACESFilmicToneMapping(gl_FragColor.rgb);')
+			.replace('#include <colorspace_fragment>', 'gl_FragColor = sRGBTransferOETF(gl_FragColor);'),
+		{ ...output.uniforms, toneMappingExposure: { value: renderer.toneMappingExposure } }, glow.length ? { GLOW: '' } : {},
+	);
+	const texel = new Vector2();
+	const fxaa = material(FXAAShader.fragmentShader, { tDiffuse: { value: ldr.texture }, resolution: { value: texel } });
 	const quad = new FullScreenQuad(reduce);
 
 	const draw = (shader: ShaderMaterial, to: WebGLRenderTarget | null) => {
@@ -103,11 +126,34 @@ export function createPost(renderer: WebGLRenderer, scene: Scene, camera: Camera
 		quad.render(renderer);
 	};
 
+	// Il banco di prova inserisce SMAA sul colore lineare o FXAA dopo la conversione in sRGB.
+	const benchmark = import.meta.env.DEV ? {
+		linear: null as ((source: WebGLRenderTarget) => WebGLRenderTarget) | null,
+		final: null as ((output: ShaderMaterial, renderQuad: typeof draw) => void) | null,
+	} : undefined;
 	return {
+		benchmark,
 		hdr,
+		get samples() { return target.samples; },
+		get aa() { return useFXAA ? 'FXAA' : 'MSAA ' + target.samples + '×'; },
+		select(profile: 'quality' | 'balanced' | 'performance') {
+			const n = profile === 'quality' ? high : profile === 'balanced' ? balanced : 0;
+			useFXAA = n === 0;
+			if (target.samples === n) return;
+			if (!targets.has(n)) {
+				const next = buffer(n);
+				next.setSize(target.width, target.height);
+				targets.set(n, next);
+			}
+			target = targets.get(n)!;
+			output.uniforms.tScene.value = target.texture;
+		},
 		/** `width` e `height` in pixel CSS; `ratio` è la densità con cui si disegna la scena. */
 		setSize(width: number, height: number, ratio: number) {
-			target.setSize(Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio)));
+			const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+			for (const item of targets.values()) item.setSize(w, h);
+			ldr.setSize(w, h);
+			texel.set(1 / w, 1 / h);
 			// l'alone è sfocato: lo si calcola dalla risoluzione CSS in giù anche sui display ad alta densità
 			glow.forEach((g, i) => {
 				const w = Math.max(1, Math.round(width / 2 ** (i + 1)));
@@ -139,7 +185,13 @@ export function createPost(renderer: WebGLRenderer, scene: Scene, camera: Camera
 				width = g.a.width;
 				height = g.a.height;
 			});
-			draw(output, null);
+			if (benchmark) output.uniforms.tScene.value = (benchmark.linear?.(target) ?? target).texture;
+			if (benchmark?.final) benchmark.final(output, draw);
+			else if (useFXAA) {
+				encode.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
+				draw(encode, ldr);
+				draw(fxaa, null);
+			} else draw(output, null);
 		},
 	};
 }

@@ -82,7 +82,7 @@ server avviato prima della configurazione) i file si scaricano senza versione.
 | M | mappa grande: clic per spostarti in quel punto, rotella o pizzico per lo zoom, trascina (o due dita sul trackpad) per scorrerla; Esc, M o un clic fuori la chiudono |
 | C | copia negli appunti il link che riapre la scena in questo punto, con la stessa vista (vedi sotto) |
 | Maiusc+C | aggiunge questo punto al link copiato: il primo è la partenza, l'ultimo l'arrivo |
-| L | pannello «Luce e meteo» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole |
+| L | pannello «Luce, meteo e grafica» (anche dal tasto 🌤 in alto a destra): ora, mese, meteo, foschia, nuvole, profilo grafico |
 | O | carica un modello `.glb` (si può anche trascinare il file sulla pagina: va nel punto in cui lo si lascia) |
 | J · K | modello: portalo nel punto guardato (tenendo premuto J segue lo sguardo) / passa all'animazione successiva |
 | H | nascondi / mostra aiuto, barra di stato e pannello del percorso (anche durante il percorso) |
@@ -125,6 +125,32 @@ Per comporre il link senza scriverlo: C nel punto di partenza, poi Maiusc+C in o
 «➕ Aggiungi questo punto al link»). Ogni volta negli appunti c'è il link con tutti i punti presi fin lì; un nuovo C
 ricomincia da capo.
 
+### Profili grafici
+
+Premi **L** o apri **🌤 Luce, meteo e grafica** dal menu touch. In **Grafica** scegli
+il profilo. Sotto il selettore compaiono il profilo in uso e il filtro effettivo. La
+preferenza resta nel browser, anche cambiando città.
+
+| Profilo | Antialiasing | Alberi vicini / intermedi |
+| --- | --- | --- |
+| Qualità | MSAA 4× | 130 / 700 m |
+| Bilanciato | MSAA 2× | 130 / 700 m |
+| Prestazioni | FXAA | 90 / 400 m |
+| Automatica (predefinita) | secondo movimento e tempi dei frame | adattivi, 90 / 400 m su touch |
+
+In automatico la camera ferma usa Qualità. Dopo circa 100 ms di movimento passa a
+Bilanciato. Se due finestre consecutive di circa 0,9 s scendono sotto 55 fps, passa a
+FXAA. Se il rallentamento continua accorcia anche le fasce degli alberi. Durante il movimento
+prova a recuperare un livello alla volta dopo almeno 8 s a 59 fps o più. Dopo 0,9 s di
+quiete torna a Qualità. La risoluzione adattiva rimane attiva e in movimento interviene
+per ultima in automatico. Quando la GPU non supporta MSAA 2×, Bilanciato usa lo stesso
+filtro di Qualità. In assenza di MSAA compatibile si usa FXAA.
+
+Le fasce cambiano gradualmente in circa 1,5 s e la portata complessiva resta 2,2 km.
+Le ombre degli alberi vicini usano il modello completo. Per le sole ombre intermedie si
+usano un tronco e una chioma da 32 triangoli complessivi che condividono le posizioni
+con il modello visibile. Sul touch restano attive solo le ombre vicine.
+
 ### Smartphone e tablet
 
 Su schermi touch compaiono controlli propri (`src/touch.ts`):
@@ -135,7 +161,7 @@ Su schermi touch compaiono controlli propri (`src/touch.ts`):
 | Un dito sulla scena | guarda intorno; nel disegno del percorso sposta la mappa |
 | Due dita | pizzico: velocità di volo; nel disegno zoom |
 | ▲ ▼ in basso a destra | sali / scendi (a piedi ▲ salta) |
-| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, link a questo punto, percorso, edifici, modello .glb, luce e meteo, altra città, info sì / no, aiuto |
+| ☰ in alto a sinistra | volo / a piedi, luoghi, mappa grande, link a questo punto, percorso, edifici, modello .glb, luce, meteo e grafica, altra città, info sì / no, aiuto |
 | Tocco sulla minimappa | la allarga; pizzica per lo zoom, trascina per spostarla, un tocco porta in quel punto, un tocco fuori la chiude |
 
 Il disegno del percorso ha i suoi pulsanti (modalità, velocità − / +, togli, svuota, parti, esci).
@@ -147,7 +173,7 @@ densità 0.75 e 1.5, e cambiano con il numero di vertici per frame. Per questo s
 | --- | --- | --- |
 | Pixel per punto, al massimo | 1.5 | 2 |
 | Ombre | 1024 px; in movimento le cascate si ridisegnano ogni 1, 2, 4 e 8 frame | 2048 px; ogni 1, 1, 2 e 4 frame |
-| Alberi | modello di Blender entro 90 m, chioma con i ciuffi entro 400 m; fanno ombra entro 100 m | entro 130 m ed entro 700 m; fanno ombra entro 770 m |
+| Alberi in automatico | modello di Blender entro 90 m, chioma con i ciuffi entro 400 m; fanno ombra entro 100 m | entro 130 m ed entro 700 m; fanno ombra entro 770 m |
 | Livello a 1 m del fondale | entro 1.3 km | entro 2 km |
 | Riflesso del lago | 512 px, in movimento al più 25 volte al secondo | 1024 px, a ogni frame |
 | Elementi di facciata | entro 80 m | entro 130 m |
@@ -264,7 +290,7 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
   il livello a 1 m.
   A vista ferma le mappe restano in memoria e si aggiornano quando cambiano luce, geometria o visibilità.
   Per i modelli animati si aggiornano le cascate in cui possono proiettare un’ombra.
-- **Luce e meteo** (`src/atmospherePanel.ts`, tasto L): ora del giorno e mese spostano il sole sul suo percorso
+- **Luce, meteo e grafica** (`src/atmospherePanel.ts`, tasto L): ora del giorno e mese spostano il sole sul suo percorso
   vero a 46° nord; verso l'orizzonte la luce si arrossa e cala, di notte resta una luna fissa a sud-sud-ovest e
   l'esposizione si alza come fa l'occhio. Il meteo (sereno, variabile, coperto, pioggia, nebbia) regola nuvole,
   luce diretta, grigio del cielo e altezza della foschia; la nebbia è foschia fitta che resta nel fondovalle, la
@@ -338,11 +364,13 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
   caricava prima. Le geometrie generate sono indicizzate (12 vertici per l'albero lontano invece di 60, 126
   invece di 384 per quello medio), l'albero di Blender si disegna a riquadri di 62 m invece che a zolle,
   così passano dallo shader solo gli alberi davvero vicini, e il livello lontano è opaco, senza ritaglio.
-- **Resa finale** (`src/post.ts`): la scena è disegnata in HDR con antialiasing MSAA, poi alone leggero sui
+- **Resa finale** (`src/post.ts`): in Qualità e Bilanciato la scena è disegnata in HDR con MSAA, poi alone leggero sui
   riflessi del sole e tone mapping ACES, sommati nell'ultimo passaggio. Il buffer con MSAA si scrive una
   volta sola: l'`EffectComposer` di three.js ci tornava sopra per aggiungere l'alone, e su una scheda grafica
   che lavora a riquadri (Apple, telefoni) riaprire un buffer multicampione vuol dire ricaricarlo per intero.
-  Per lo stesso motivo il riflesso del lago si disegna prima della scena. L'alone parte da metà della
+  In Prestazioni il filtro FXAA lavora sui colori sRGB dopo ACES. I buffer dei diversi
+  profili sono preparati durante il caricamento per evitare allocazioni al primo cambio.
+  Il riflesso del lago si disegna prima della scena. L'alone parte da metà della
   risoluzione CSS e manca dove non c'è il supporto HDR. Il buffer di profondità è quello standard (piano
   vicino a 30 cm): quello logaritmico impedisce alla GPU di scartare in anticipo i pixel nascosti. Per questo
   il fondale del lago, che sta 25 cm sotto l'acqua, nel modello è abbassato di 40 m.
@@ -370,6 +398,119 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
   | Chiamate di disegno, ruotando | 1326 | 855 |
   | Triangoli per frame, ruotando | 7.6 milioni | 5.5 milioni, con dodici volte più alberi |
   | Scena completa dopo il caricamento | 3.1 s, riempiendosi a vista | 1.6–2 s, già completa |
+
+## Benchmark automatico
+
+Dopo aver preparato i dati di Lugano, esegui `pnpm benchmark`. Lo script avvia Vite su localhost
+e Chrome headless tramite Playwright. Usa Chrome installato sul computer, oppure il percorso
+dell'eseguibile indicato in `CHROME`. Servono WebGL 2 e la rete per i dati swisstopo in streaming.
+Controlla la GPU stampata all'avvio prima di confrontare due macchine.
+
+- **Teletrasporto**. Cinque salti tra Brè, San Salvatore e Lungolago. Dopo 45 frame per tappa si
+  contano le istanze residenti e le mesh di alberi la cui sfera dista oltre 3,2 km dalla camera.
+  I piccoli file compressi delle celle rimangono in cache. Le istanze lontane vengono liberate
+  anche quando un salto supera in un colpo la fascia di rilascio.
+- **Percorsi**. Rotazione in centro e nel bosco, volo di 600 m, spostamento di 16 m ad altezza
+  pedone, vista verso il pendio e camera ferma. Le posizioni sono assegnate per frame senza
+  simulare i tasti o le collisioni. Finestra 1600 × 1000 a densità 2 bloccata.
+- **Confronto**. Dopo il riscaldamento, 120 frame per prova con culling spento e acceso,
+  poi in ordine inverso. Si possono aumentare i campioni con `FRAMES=240 ROUNDS=4 pnpm benchmark`.
+  I tempi includono lo streaming ancora in corso. Confronta più passaggi e il 95° percentile
+  dei tempi per frame (ms), specialmente se gli FPS variano poco.
+- **Verifica visiva**. Alla fine del riscaldamento di ogni percorso si ridisegna due volte la
+  stessa scena senza avanzare il tempo. Si confrontano i pixel del canvas e si contano le chiamate
+  e i triangoli risparmiati in quella vista. La lettura dei pixel è fuori dalle misure di velocità.
+
+Il file `.cache/benchmark-<timestamp>.json` contiene i campioni, i tempi di avvio, i contatori
+di Three.js, le prove sui pixel e gli errori. `cpu` è il tempo nel ciclo JS incluse eventuali attese
+del driver, `gpuEMA` la media mobile del timer GPU a fine prova se disponibile. I contatori di
+geometrie e texture indicano quantità, senza stimare i byte di memoria video. Lo script esce con
+errore per pixel diversi, alberi mancanti o rimasti oltre soglia, errori della pagina o download
+falliti. Le richieste annullate dal browser sono escluse.
+
+### Cambi di profilo
+
+`pnpm benchmark:transitions` usa i profili dell'app. Gli altri benchmark usano la vista
+di riferimento in sviluppo (`?benchmark`, MSAA 4× e ombre originali) per conservare
+il confronto con le misure precedenti.
+
+Il test delle transizioni misura sul Brè e in centro 18 cambi manuali a scena in movimento
+per posizione. Confronta i primi quattro frame di ogni cambio con i 28 successivi a
+densità fissa. Verifica anche la sequenza automatica con tempi simulati, comprese
+una breve pausa e una fase a 40 fps. In una prova separata confronta i pixel
+dell'intero canvas a tempo fermo e quelli di una zona di 768 × 512 pixel durante
+una rotazione lenta. I campioni restano in `.cache/transitions-<timestamp>.json`.
+Una variazione dell'antialiasing può essere visibile anche in assenza di lampi o scatti.
+
+### Costo dei singoli componenti
+
+`pnpm benchmark:components` ruota la camera di 60° sul Brè, guardando un pendio, dal
+Lungolago e a livello strada. In ogni posizione ci sono due giri di riscaldamento, poi
+si cambia una sola impostazione alla volta. Ogni prova scarta i primi 16 frame e ne misura
+48. Il secondo giro inverte l'ordine. `FRAMES` e `ROUNDS` permettono di estendere la prova.
+
+La tabella confronta ogni variante con la media dei tempi delle due scene complete
+che delimitano il suo gruppo (al massimo quattro varianti). Un valore positivo in
+`msRisparmiati` indica un frame più veloce. `giriMigliori` conta i giri in cui il guadagno
+si ripete. I dati per frame sono in `.cache/components-<timestamp>.json`.
+
+- `alberi`, `vicini`, `medi` e `lontani` escludono il disegno dei rispettivi livelli, ombre
+  incluse. Gli aggiornamenti CPU e i download restano attivi. Le fasce sfumano intorno
+  a 130 e 700 m, con portata massima di 2,2 km.
+- `ombre-alberi` e `ombre-medi` escludono solo i relativi proiettori di ombre. `cascate`
+  congela la generazione di tutte le mappe d'ombra. `riflesso` congela l'immagine del lago.
+  In entrambi i casi la lettura delle texture negli shader rimane attiva.
+- `facciate` esclude gli elementi modellati, lasciando le finestre procedurali. `terreno`
+  nasconde il terreno e la sua copia per le ombre. `MSAA` usa il buffer HDR senza
+  multicampionamento. `bloom` toglie l'alone lasciando la conversione finale dei colori.
+- `vicini-90m` e `medi-400m` accorciano una singola fascia, conservando gli alberi alle
+  distanze successive con la geometria semplificata.
+
+`pnpm benchmark:trees` approfondisce Brè e pendio. `fasce-mobile` applica insieme le due
+distanze del telefono sul desktop. Le prove `filtra-*` compattano le istanze prima di
+disegnarle, omettendo quelle che lo shader ridurrebbe a un punto. Una lettura del canvas
+per posizione confronta la scena completa con tutti i livelli filtrati. Il filtro è preparato
+una volta fuori misura e la camera ruota sul posto. Il costo di ricreare e trasferire i buffer
+durante uno spostamento resta da misurare. Risultati in `.cache/trees-<timestamp>.json`.
+
+Le prove sono diagnostiche. I guadagni non si sommano, perché cambiano anche la
+copertura dei pixel e le ombre. Per esempio, togliere il terreno può esporre più cielo.
+
+### Antialiasing e ombre degli alberi
+
+`pnpm benchmark:quality` esegue il confronto su Brè, pendio, Lungolago e Palazzo Civico
+dal lago. Usa Chrome con GPU, HDR e MSAA 4×. Apri `index.html` nella cartella
+`.cache/quality-<timestamp>/` per confrontare le immagini originali affiancate con un
+divisore mobile. Mantieni i PNG nella stessa cartella. Il file `results.json` contiene
+i tempi, i contatori e le differenze per inquadratura. Le prove sono isolate nella
+sessione Playwright e lasciano invariata la configurazione dell'app.
+
+- **Antialiasing**. MSAA 4× è il riferimento. Si provano MSAA 2× se supportato da colore e
+  profondità, nessun filtro, SMAA in HDR lineare prima dell'uscita e FXAA sul colore sRGB
+  dopo ACES. Tutti conservano l'alone. Il campo `actual` riporta i campioni effettivi
+  del framebuffer della scena, letti durante la cattura.
+- **Ombre**. Per ogni gruppo di alberi si possono riusare le stesse trasformazioni con
+  geometrie dedicate alle sole mappe d'ombra. Per il livello intermedio la chioma è
+  una massa, per il vicino sono cinque, sempre con il tronco. Si provano prima le sole
+  ombre intermedie, poi anche le vicine. Gli alberi lontani sono già esclusi dalle ombre.
+  Il test ruota la camera sul posto e prepara le istanze prima delle misure.
+- **Controlli**. La cattura avviene fuori misura, senza avanzare il tempo o la camera,
+  aggiornando tutte le cascate. Il test ripete il riferimento alla fine e segnala
+  un errore se cambia un solo pixel. La tabella conta i pixel che differiscono di almeno
+  10 su 255 in almeno un canale RGB. Le immagini fisse non misurano lo sfarfallio
+  in movimento. Per gli FPS si alternano blocchi di tre varianti e riferimenti, in
+  ordine inverso al secondo giro. Aumenta `FRAMES` e `ROUNDS` per prove più lunghe.
+
+### Esperimento di occlusion culling
+
+In sviluppo aggiungi `?occlusion=1` all'indirizzo oppure usa `app.occlusion.enabled = true`
+nella console. L'esperimento è escluso dalla build di produzione. In `src/occlusion.ts` i minimi
+dei bordi del terreno comuni a tutti i livelli di dettaglio formano un profilo per direzione e
+distanza. Si scartano dal passaggio principale i gruppi di alberi, le mesh del terreno e gli
+edifici del fondale interamente sotto un profilo più vicino. Il riflesso viene disegnato prima e le
+camere delle ombre vedono anche gli oggetti scartati. `hidden` include le mesh fuori inquadratura,
+quindi per valutare il lavoro realmente evitato usa `savedCalls` e `savedTriangles` nei controlli
+a parità di scena.
 
 ## Modelli fatti in Blender
 

@@ -220,6 +220,10 @@ export class Backdrop {
 			mesh.visible = false;
 			this.group.add(mesh);
 			mesh.updateMatrixWorld(true);
+			if (import.meta.env.DEV) {
+				geometry.computeBoundingBox();
+				mesh.userData.top = geometry.boundingBox!.max.y * step + mesh.matrix.elements[13];
+			}
 
 			level.mesh = mesh;
 			level.starts = starts;

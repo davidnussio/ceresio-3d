@@ -56,3 +56,8 @@ body.touch #sky-panel {
 body.touch #sky-panel button { min-width: 44px; min-height: 44px; }
 body.touch #sky-panel .row { min-height: 44px; }
 body.touch #sky-panel input[type='range'] { height: 44px; }
+
+#sky-panel .graphics { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #ffffff30; margin-top: 4px; padding-top: 9px; font-weight: 600; color: #ffd98a; }
+#graphics-profile { font: inherit; color-scheme: dark; color: white; background: #34434f; border: 1px solid #ffffff40; border-radius: 7px; padding: 7px 10px; min-width: 60%; }
+#sky-panel .graphics-detail { font-size: 12px; opacity: 0.85; }
+body.touch #graphics-profile { min-height: 44px; font-size: 16px; }

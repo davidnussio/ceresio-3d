@@ -29,6 +29,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Lit } from './atmosphere';
+import { reference } from './graphics';
 import type { GeoFrame } from './geo';
 import treeUrl from './models/albero.glb?url';
 import { ORTHO_GLSL, type Ortho } from './ortho';
@@ -59,10 +60,10 @@ import { fetchData, isPermanent, newAttempts, PermanentError, recordFailure, ret
  *  - il livello più vicino, che ha più di duemila vertici, si disegna a riquadri di 62 m e non a zolle:
  *    passano dallo shader solo gli alberi dei riquadri davvero vicini;
  *  - l'ultimo livello è opaco, senza ritaglio: la scheda grafica scarta i pixel nascosti prima di calcolarli;
- *  - su smartphone e tablet la portata è più corta e fanno ombra solo gli alberi vicini.
+ *  - su smartphone e tablet fanno ombra solo gli alberi vicini.
  */
 const FORMAT = 1;
-const RANGE = 2200; // m: oltre, il bosco è solo ortofoto (su smartphone e tablet meno, vedi src/main.ts)
+const RANGE = 2200; // m: oltre, il bosco è solo ortofoto
 const PATCH = 4; // riquadri del file per lato in una zolla: 250 m
 const LOAD_MARGIN = 350; // m oltre la portata: da qui si scaricano i dati di un km²
 const BUILD_MARGIN = 80; // m oltre la portata: da qui si prepara una zolla
@@ -411,10 +412,12 @@ export function createTrees(
 		const to = li === 0 ? closeTo : li === 1 ? mediumTo : level.to;
 		return { ...level, to, blend: (level.blend * to) / level.to };
 	});
+	const shadowShape = farShadows && !reference ? makeTree(0, LUMPS_ONE, 0, true) : null;
 	const geometries = levels.map((l) => makeTree(l.detail, l.lumps, l.cards, l.trunk));
 	const { area } = frame.meta;
 	const leaves = makeLeafTexture(renderer.capabilities.getMaxAnisotropy());
 	const uEye = { value: new Vector3() };
+	const coverage = { value: true };
 	const uReach = { value: range };
 	const last = levels.length - 1;
 
@@ -439,7 +442,7 @@ export function createTrees(
 						shadowSide: BackSide,
 					});
 		const color = lit(treeMaterial, 'tree', (shader) => {
-			Object.assign(shader.uniforms, ortho.uniforms, { uEye, uBand, uReach });
+			Object.assign(shader.uniforms, ortho.uniforms, { uEye, uBand, uReach, uCoverage: coverage });
 			shader.vertexShader = shader.vertexShader
 				.replace('#include <common>', `#include <common>\nattribute float aBark;\nuniform float uReach;\nvarying vec3 vObj;\nvarying float vBark;\nvarying float vFade;\n${BAND_GLSL}`)
 				.replace(
@@ -457,6 +460,7 @@ export function createTrees(
 					#endif`,
 				);
 			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', '#include <common>\nuniform bool uCoverage;')
 				.replace('#include <common>', `#include <common>\nvarying vec3 vObj;\nvarying float vBark;\nvarying float vFade;\n${ORTHO_GLSL}`)
 				.replace(
 					'#include <color_fragment>',
@@ -502,7 +506,11 @@ export function createTrees(
 				.replace(
 					'#include <alphatest_fragment>',
 					/* glsl */ `#include <alphatest_fragment>
-					if ( vFade < 0.999 ) diffuseColor.a = clamp( diffuseColor.a * vFade + ( fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) - 0.5 ) * 0.2, 0.0, 1.0 ) * step( 0.004, diffuseColor.a );`,
+					if ( vFade < 0.999 ) diffuseColor.a = clamp( diffuseColor.a * vFade + ( fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) - 0.5 ) * 0.2, 0.0, 1.0 ) * step( 0.004, diffuseColor.a );
+					// Senza MSAA la GPU ignora la copertura: usa una soglia stabile per pixel.
+					#ifdef ALPHA_TO_COVERAGE
+						if ( !uCoverage && diffuseColor.a < fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) ) discard;
+					#endif`,
 				)
 				.replace(
 					'#include <normal_fragment_maps>',
@@ -527,13 +535,13 @@ export function createTrees(
 			);
 		};
 		depth.customProgramCacheKey = () => 'tree-depth';
-		return { color, depth };
+		return { color, depth, uBand };
 	});
 
 	const group = new Group();
 	group.name = 'trees';
 	const stats = { cells: 0, patches: 0, trees: 0, close: 0 };
-	const closeLimit = levels[0].to + 2 * levels[0].blend; // fin dove arriva il livello più vicino
+	let closeLimit = levels[0].to + 2 * levels[0].blend; // fin dove arriva il livello più vicino
 	const cells: Cell[] = [];
 	let blocks = 16;
 	let heightStep = 0.25;
@@ -623,6 +631,7 @@ export function createTrees(
 		const matrices = new Float32Array(patch.count * 16);
 		const info = new Float32Array(patch.count * 3);
 		patch.close = [];
+		let top = -Infinity;
 		let i = 0;
 		for (const b of patch.blocks) {
 			const be = cell.e + (b % blocks) * side;
@@ -647,6 +656,7 @@ export function createTrees(
 				info[i * 3] = (e - area.e0) / (area.e1 - area.e0);
 				info[i * 3 + 1] = (n - area.n0) / (area.n1 - area.n0);
 				info[i * 3 + 2] = r1;
+				if (import.meta.env.DEV) top = Math.max(top, p0.y + 1.5 * height);
 				lo.min(p0);
 				hi.max(p0);
 				reach = Math.max(reach, height * 1.1, width);
@@ -659,6 +669,7 @@ export function createTrees(
 		patch.meshes = levels.slice(1).map((level, at) => {
 			const li = at + 1;
 			const mesh = new InstancedMesh(geometries[li], materials[li].color, patch.count);
+			if (import.meta.env.DEV) mesh.userData.top = top;
 			mesh.instanceMatrix = instanceMatrix;
 			mesh.instanceColor = instanceColor;
 			if (at === 0) {
@@ -667,6 +678,20 @@ export function createTrees(
 			} else mesh.boundingSphere = patch.sphere;
 			mesh.customDepthMaterial = materials[li].depth;
 			mesh.castShadow = level.shadow && farShadows;
+			if (mesh.castShadow && shadowShape) {
+				// Figlio sul layer delle ombre: eredita visibilità e trasformazioni
+				// della zolla. Condivide la matrice delle istanze e la fascia dello shader.
+				const shadow = new InstancedMesh(shadowShape, mesh.material, 0);
+				shadow.instanceMatrix = mesh.instanceMatrix;
+				shadow.count = mesh.count;
+				shadow.boundingSphere = mesh.boundingSphere;
+				shadow.customDepthMaterial = mesh.customDepthMaterial;
+				shadow.castShadow = true;
+				shadow.layers.set(1);
+				shadow.matrixAutoUpdate = false;
+				mesh.castShadow = false;
+				mesh.add(shadow);
+			}
 			mesh.receiveShadow = true;
 			mesh.visible = false;
 			mesh.matrixAutoUpdate = false;
@@ -702,10 +727,13 @@ export function createTrees(
 		stats.close--;
 	};
 
+	const hasMeshes = (patch: Patch) => patch.meshes !== null;
+
 	const drop = (patch: Patch) => {
 		for (const block of patch.close) if (block.mesh) dropClose(patch, block);
 		for (const mesh of patch.meshes!) {
 			group.remove(mesh);
+			for (const child of mesh.children) (child as InstancedMesh).dispose();
 			mesh.dispose();
 		}
 		patch.meshes = null;
@@ -725,9 +753,40 @@ export function createTrees(
 		(err) => console.warn('Modello dell\'albero non caricato: restano gli alberi generati', err),
 	);
 
+	function setBands(close = closeTo, medium = mediumTo) {
+		for (const [i, to] of [close, medium].entries()) {
+			const blend = LEVELS[i].blend * to / LEVELS[i].to;
+			Object.assign(levels[i], { to, blend });
+			materials[i].uBand.value.y = materials[i + 1].uBand.value.x = to;
+			materials[i].uBand.value.w = materials[i + 1].uBand.value.z = blend;
+		}
+		closeLimit = close + 2 * levels[0].blend;
+	}
+	let blend = 0;
+	let initial = true;
 	return {
 		group,
 		stats,
+		// Sposta gradualmente i confini per evitare il cambio simultaneo di un intero bosco.
+		profile(compact: boolean, msaa: boolean, dt: number) {
+			coverage.value = msaa;
+			const step = initial ? 1 : MathUtils.clamp(dt, 0, 0.05) / 1.5;
+			initial = false;
+			const next = MathUtils.clamp(blend + (compact ? step : -step), 0, 1);
+			if (next === blend) return;
+			blend = next;
+			setBands(MathUtils.lerp(closeTo, 90, blend), MathUtils.lerp(mediumTo, 400, blend));
+			changed = true;
+		},
+		// Il benchmark varia una distanza alla volta, sia sulla CPU che negli shader.
+		benchmark: import.meta.env.DEV ? {
+			materials, range,
+			shadowShapes: () => [
+				makeTree(0, LUMPS_FULL, 0, true),
+				makeTree(0, LUMPS_ONE, 0, true),
+			],
+			setBands,
+		} : undefined,
 		/** Si risolve quando gli alberi a portata della camera sono tutti pronti: all'avvio la scena si mostra già con il bosco. */
 		whenSettled() {
 			return new Promise<void>((resolve) => {
@@ -753,7 +812,10 @@ export function createTrees(
 				if (cell.state === 'failed' && retryDue(cell.attempts, start)) cell.state = 'none'; // è ora di riprovare
 				if (cell.state === 'none' && d < range + LOAD_MARGIN) queue.push({ cell, d });
 				if ((cell.state === 'none' || cell.state === 'loading') && d < range) pending++;
-				if (cell.state !== 'ready' || d > range + DROP_MARGIN + 400) continue;
+				if (cell.state !== 'ready') continue;
+				// Un teletrasporto può saltare tutta la fascia di rilascio in un frame.
+				// Salta i km² lontani solo quando non hanno più istanze da liberare.
+				if (d > range + DROP_MARGIN + 400 && !cell.patches.some(hasMeshes)) continue;
 				for (const patch of cell.patches) {
 					if (!patch.count) continue;
 					const center = patch.sphere.center.distanceTo(cam);
@@ -777,7 +839,7 @@ export function createTrees(
 						const from = levels[at];
 						const level = levels[at + 1];
 						const show = near < Math.min(level.to + 2 * level.blend, range) && far > from.to;
-						if (mesh.visible !== show && mesh.castShadow) shadows = true;
+						if (mesh.visible !== show && level.shadow && farShadows) shadows = true;
 						mesh.visible = show;
 					});
 					// il livello più vicino: solo i riquadri che la sua fascia tocca
