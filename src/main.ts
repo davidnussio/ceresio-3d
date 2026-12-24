@@ -102,8 +102,7 @@ async function main() {
 
 	// Terreno, con livelli di dettaglio
 	const t0 = performance.now();
-	// (su smartphone e tablet un errore di tre pixel invece di due: lo schermo è piccolo e i triangoli costano)
-	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel, handheld ? 3 : undefined);
+	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel);
 	terrain.group.renderOrder = ORDER.terrain;
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
@@ -115,8 +114,9 @@ async function main() {
 	buildings.group.renderOrder = facades.group.renderOrder = ORDER.buildings;
 	backdrop.group.renderOrder = ORDER.backdrop;
 	scene.add(buildings.group, facades.group, backdrop.group);
-	// (su smartphone e tablet gli alberi si fermano prima e fanno ombra solo quelli vicini: lì costano i vertici)
-	const trees = createTrees(frame, camera, renderer, lit, ortho, handheld ? { range: 1500, farShadows: false } : undefined);
+	// (su smartphone e tablet i livelli dettagliati degli alberi si fermano prima e fanno ombra solo i più vicini:
+	// lì costano i vertici, e in un bosco gli alberi sono la parte più pesante della scena)
+	const trees = createTrees(frame, camera, renderer, lit, ortho, handheld ? { farShadows: false, closeTo: 90, mediumTo: 400 } : undefined);
 	trees.group.renderOrder = ORDER.trees;
 	scene.add(trees.group);
 	for (const group of [buildings.group, trees.group, facades.group, backdrop.group]) {

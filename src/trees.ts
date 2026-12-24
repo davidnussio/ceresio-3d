@@ -398,20 +398,28 @@ export function createTrees(
 	renderer: WebGLRenderer,
 	lit: Lit,
 	ortho: Ortho,
-	/** `range`: fin dove si vedono gli alberi; `farShadows`: fanno ombra anche quelli oltre il livello più vicino. */
-	{ range = RANGE, farShadows = true } = {},
+	/**
+	 * `range`: fin dove si vedono gli alberi; `farShadows`: fanno ombra anche quelli oltre il livello più vicino;
+	 * `closeTo` e `mediumTo`: fin dove arrivano il primo e il secondo livello di dettaglio.
+	 */
+	{ range = RANGE, farShadows = true, closeTo = LEVELS[0].to, mediumTo = LEVELS[1].to } = {},
 ) {
-	const geometries = LEVELS.map((l) => makeTree(l.detail, l.lumps, l.cards, l.trunk));
+	// i livelli con le distanze di questo dispositivo; la sfumatura si accorcia in proporzione
+	const levels = LEVELS.map((level, li) => {
+		const to = li === 0 ? closeTo : li === 1 ? mediumTo : level.to;
+		return { ...level, to, blend: (level.blend * to) / level.to };
+	});
+	const geometries = levels.map((l) => makeTree(l.detail, l.lumps, l.cards, l.trunk));
 	const { area } = frame.meta;
 	const leaves = makeLeafTexture(renderer.capabilities.getMaxAnisotropy());
 	const uEye = { value: new Vector3() };
 	const uReach = { value: range };
-	const last = LEVELS.length - 1;
+	const last = levels.length - 1;
 
 	// Un materiale per livello: lo stesso programma, cambia solo la fascia di distanza. Lo stesso vale per
 	// il materiale delle ombre, dove a ogni distanza fa ombra un livello solo.
-	const materials = LEVELS.map((level, li) => {
-		const from = li ? LEVELS[li - 1] : { to: -1e9, blend: 1 };
+	const materials = levels.map((level, li) => {
+		const from = li ? levels[li - 1] : { to: -1e9, blend: 1 };
 		const uBand = { value: new Vector4(from.to, level.to, from.blend, level.blend) };
 		// L'ultimo livello è una massa sola, senza ciuffi da ritagliare: resta opaco e senza texture. Compare
 		// dentro il livello precedente, che ha la stessa forma, e si vede quando quello se ne va.
@@ -523,7 +531,7 @@ export function createTrees(
 	const group = new Group();
 	group.name = 'trees';
 	const stats = { cells: 0, patches: 0, trees: 0, close: 0 };
-	const closeLimit = LEVELS[0].to + 2 * LEVELS[0].blend; // fin dove arriva il livello più vicino
+	const closeLimit = levels[0].to + 2 * levels[0].blend; // fin dove arriva il livello più vicino
 	const cells: Cell[] = [];
 	let blocks = 16;
 	let heightStep = 0.25;
@@ -635,7 +643,7 @@ export function createTrees(
 		// i livelli dal secondo in poi condividono matrici e dati delle istanze di tutta la zolla
 		const instanceMatrix = new InstancedBufferAttribute(matrices, 16);
 		const instanceColor = new InstancedBufferAttribute(info, 3);
-		patch.meshes = LEVELS.slice(1).map((level, at) => {
+		patch.meshes = levels.slice(1).map((level, at) => {
 			const li = at + 1;
 			const mesh = new InstancedMesh(geometries[li], materials[li].color, patch.count);
 			mesh.instanceMatrix = instanceMatrix;
@@ -664,7 +672,7 @@ export function createTrees(
 		mesh.instanceColor = new InstancedBufferAttribute((source.instanceColor!.array as Float32Array).subarray(block.start * 3, (block.start + block.count) * 3), 3);
 		mesh.boundingSphere = block.sphere;
 		mesh.customDepthMaterial = materials[0].depth;
-		mesh.castShadow = LEVELS[0].shadow;
+		mesh.castShadow = levels[0].shadow;
 		mesh.receiveShadow = true;
 		mesh.matrixAutoUpdate = false;
 		group.add(mesh);
@@ -752,8 +760,8 @@ export function createTrees(
 					}
 					// dal secondo livello in poi: ogni livello la cui fascia tocca la zolla; dentro, lo shader sceglie albero per albero
 					patch.meshes!.forEach((mesh, at) => {
-						const from = LEVELS[at];
-						const level = LEVELS[at + 1];
+						const from = levels[at];
+						const level = levels[at + 1];
 						const show = near < Math.min(level.to + 2 * level.blend, range) && far > from.to;
 						if (mesh.visible !== show && mesh.castShadow) shadows = true;
 						mesh.visible = show;

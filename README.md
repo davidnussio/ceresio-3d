@@ -147,14 +147,14 @@ densità 0.75 e 1.5, e cambiano con il numero di vertici per frame. Per questo s
 | --- | --- | --- |
 | Pixel per punto, al massimo | 1.5 | 2 |
 | Ombre | 1024 px; in movimento le cascate si ridisegnano ogni 1, 2, 4 e 8 frame | 2048 px; ogni 1, 1, 2 e 4 frame |
-| Alberi | fino a 1.5 km, fanno ombra entro 150 m | fino a 2.2 km, fanno ombra entro 790 m |
+| Alberi | modello di Blender entro 90 m, chioma con i ciuffi entro 400 m; fanno ombra entro 100 m | entro 130 m ed entro 700 m; fanno ombra entro 770 m |
 | Livello a 1 m del fondale | entro 1.3 km | entro 2 km |
-| Errore del terreno | 3 pixel | 2 pixel |
 | Riflesso del lago | 512 px, in movimento al più 25 volte al secondo | 1024 px, a ogni frame |
 | Elementi di facciata | entro 80 m | entro 130 m |
 
-Sul Pixel 10 Pro, da Lugano centro: 60 fps a camera ferma (prima del fondale 32), 47 ruotando (prima 23),
-45 in volo. Si prova con `adb reverse tcp:5173 tcp:5173` e la pagina di sviluppo aperta in Chrome.
+Sul Pixel 10 Pro, da Lugano centro: 60 fps a camera ferma (prima del fondale 32) e 59 ruotando (prima 23);
+dal Monte Brè, con il bosco davanti, 51 e 49. Lo schermo va a 60 Hz. Si prova con
+`adb reverse tcp:5173 tcp:5173` e la pagina di sviluppo aperta in Chrome.
 
 In volo la velocità segue l'altezza dal suolo: vale quella di base a 150 m, scende fino a un ottavo vicino a
 terra e sale fino al triplo in quota. Si parte dolcemente e ci si ferma in fretta. La rotella e il trackpad
@@ -172,13 +172,17 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   da 0.35 m più un raggio verso il basso, così si salgono gradini fino a 50 cm e si può stare sui tetti.
   Vale solo per gli edifici già scaricati.
 
-- Livelli di dettaglio del terreno (`src/terrain.ts`): ogni km² ha quattro griglie (passo 4, 8, 20 e 40 m).
-  Per ognuna si calcola lo scarto di quota rispetto alla griglia piena (99.9° percentile, perché il
-  massimo è dominato da poche pareti di roccia); a ogni frame si sceglie la griglia più grossolana il cui
-  scarto proiettato resta sotto 2 pixel. Bordi verticali (skirt) coprono le fessure tra km² a livelli
-  diversi. Il terreno visibile passa da 7 a 1.3–2.5 milioni di triangoli secondo la vista. Le normali
-  vengono sempre dalla griglia piena, così il rilievo resta nella luce anche sui livelli grossolani.
-  La collisione usa la griglia piena.
+- Livelli di dettaglio del terreno (`src/terrain.ts`): quattro griglie (passo 4, 8, 20 e 40 m), scelte per
+  riquadri di 200 m, 25 per km². Per ogni riquadro e griglia si calcola lo scarto di quota rispetto alla
+  griglia piena (98° percentile, perché il massimo è dominato da poche pareti di roccia); a ogni frame il
+  riquadro prende la griglia più grossolana il cui scarto proiettato resta sotto 2 pixel. Le griglie a 20 e
+  40 m valgono per tutto il km². Scegliendo per km² interi, uno con un angolo vicino alla camera si
+  disegnava tutto a 4 m, 125 mila triangoli: dal centro di Lugano il terreno passa da 2.2 a 0.5–0.6
+  milioni di triangoli (da 7 senza livelli). I vertici di una griglia restano un buffer per km²: se ne
+  disegnano i riquadri a cui tocca, a intervalli dell'indice, e ogni riquadro ha i suoi bordi verticali
+  (skirt) che coprono le fessure verso un vicino a un'altra griglia. Le normali vengono sempre dalla
+  griglia piena, così il rilievo resta nella luce anche sui livelli grossolani. La collisione usa la
+  griglia piena.
 - Memoria e avvio: all'avvio esiste solo la griglia a 40 m di ogni km². Le altre si costruiscono quando
   servono (pochi millisecondi per frame, tutte subito dopo un salto della camera) e si liberano dopo 8
   secondi senza essere mostrate; i buffer hanno normali e uv a 16 bit e non tengono una copia fuori dalla
@@ -345,8 +349,8 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
   (da 2 fino a 1 su uno schermo Retina), e si risale quando c'è margine. Su uno schermo più veloce di 60 Hz
   non si toglie nitidezza per andare oltre. Uno scatto in giù che toglie meno dell'8 % del tempo per frame si
   annulla, e per un po' non si riprova: vuol dire che il limite non sono i pixel. Sull'M4 Pro della tabella
-  qui sotto ogni scatto rende il 4–5 %, quindi la densità resta piena; dove a pesare sono i pixel (schede
-  integrate, telefoni) scende. Il margine per risalire si legge dal tempo della scheda grafica dove il
+  qui sotto ogni scatto rende il 4–5 %, quindi la densità resta piena, e così sul Pixel 10 Pro, dove pesa
+  la geometria; dove a pesare sono i pixel (schede integrate) scende. Il margine per risalire si legge dal tempo della scheda grafica dove il
   browser lo dà (`EXT_disjoint_timer_query_webgl2`), altrimenti si prova. Per fermarla, dalla console in
   sviluppo: `app.resolution.lock(2)`; `app.resolution.lock()` la riprende.
 
@@ -354,10 +358,11 @@ edificio nuovo compare solo da vicino. `pnpm prepare-data -- --force` rifà tutt
 
   | | Prima del fondale | Ora |
   | --- | --- | --- |
-  | A camera ferma | 42 fps | 72 fps |
-  | Ruotando | 36 fps | 53 fps |
-  | Codice per frame, ruotando | 9.2 ms | 2.4 ms |
-  | Chiamate di disegno, ruotando | 1326 | 719 |
+  | A camera ferma | 42 fps | 78 fps |
+  | Ruotando | 36 fps | 61 fps |
+  | Codice per frame, ruotando | 9.2 ms | 3.0 ms |
+  | Chiamate di disegno, ruotando | 1326 | 855 |
+  | Triangoli per frame, ruotando | 7.6 milioni | 5.5 milioni, con dodici volte più alberi |
   | Scena completa dopo il caricamento | 3.1 s, riempiendosi a vista | 1.6–2 s, già completa |
 
 ## Modelli fatti in Blender
