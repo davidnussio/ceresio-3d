@@ -6,8 +6,14 @@ Navigatore 3D di città ticinesi con three.js e dati swisstopo: oggi Lugano e Be
 
 | Città | Indirizzo | Area LV95 | Lago |
 | --- | --- | --- | --- |
-| Lugano | `?citta=lugano` (predefinita) | E 2714–2722, N 1092–1105 (8 × 13 km, fino a Tesserete) | Ceresio a 270.75 m |
+| Lugano | `?citta=lugano` (predefinita) | E 2707–2727, N 1092–1112 (20 × 20 km) | Ceresio a 270.75 m |
 | Bellinzona | `?citta=bellinzona` | E 2718–2726, N 1113–1120 (8 × 7 km) | nessuno |
+
+L'area di Lugano arriva a nord fino al Camoghè (2228 m; per averlo dentro serve anche l'est fino al
+Gazzirola) e a ovest fino alla cresta dal Monte Lema al Tamaro, che dalla città chiude l'orizzonte. Dentro
+il rettangolo ci sono anche 37 km² d'Italia senza dati swisstopo (Val Cavargna, Valsolda, la sponda sud del
+ramo di Porlezza): lì il terreno viene dal Copernicus DEM e non ha edifici né alberi. A nord-ovest entra un
+angolo di Lago Maggiore, che resta terreno piatto con la sua foto: l'acqua con i riflessi è solo il Ceresio.
 
 Si cambia città dal selettore in alto a destra o, sul touch, dal menu ☰: la pagina si ricarica con
 l'altra città. Ogni città ha i suoi dati in `public/data/<città>/` e il suo percorso salvato nel browser.
@@ -18,11 +24,15 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ## Dati
 
-- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per Bellinzona e 8 × 13 km per Lugano; le quote stanno in
-  `terrain.dem`, a 16 bit (passi di circa 2 cm) e compresse: 2–3 MB invece dei 13 del Float32
-- **Ortofoto**: SWISSIMAGE via WMS: un'immagine di tutta l'area al massimo di 4096 px per lato (2 m/px a Bellinzona, 3.2 a Lugano) (`overview.jpg`, preceduta da una
-  versione leggera con un quarto dei pixel per lato) e 1024 px per ogni km², caricati solo attorno alla camera; più i tile WMTS a
-  50, 25 e 10 cm/px caricati in streaming attorno alla camera
+- **Terreno**: swissALTI3D 2 m (ricampionato a 4 m), area 8 × 7 km per Bellinzona e 20 × 20 km per Lugano; le quote stanno in
+  `terrain.dem`, a 16 bit (passi di 2–3 cm) e compresse: 2.8 MB a Bellinzona e 17 MB a Lugano, invece di 14 e 100 del Float32.
+  Dove swissALTI3D non arriva, oltre confine, le quote sono del Copernicus DEM GLO-30 (30 m di passo), raccordate
+  a quelle swisstopo in una fascia di 200 m (`scripts/copernicus.mjs`). `terrain.lod` ha lo scarto dei livelli di
+  dettaglio, già calcolato
+- **Ortofoto**: SWISSIMAGE via WMS: un'immagine di tutta l'area al massimo di 4096 px per lato (2 m/px a Bellinzona, 4.9 a Lugano),
+  scritta a pezzi di 10 km (`overview-<colonna>_<riga>.jpg`: il servizio non dà 20 km in una richiesta) che la pagina riunisce in una
+  texture, preceduta da una versione leggera con un quarto dei pixel per lato (`overview-low.jpg`); 1024 px per ogni km², caricati
+  solo attorno alla camera; più i tile WMTS a 50, 25 e 10 cm/px caricati in streaming attorno alla camera
 - **Toponimi**: swissNAMES3D via API geo.admin.ch (paesi, quartieri, vette con quota, lago, fiumi, valli)
 - **Edifici**: swissBUILDINGS3D. Tutta l'area sta nel fondale preparato con i dati (edifici semplificati, pronti dal primo frame); da vicino arrivano in streaming i 3D Tiles completi da `3d.geo.admin.ch`, con tetti presi dalla foto aerea e facciate con finestre
 - **Alberi**: posizione e altezza dal tileset swisstopo della vegetazione, anche questi nel fondale; chiome colorate con l'ortofoto
@@ -35,20 +45,22 @@ interesse; il secondo è quello di partenza). Poi `pnpm prepare-data <città>`.
 
 ```bash
 pnpm install
-pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi, griglia REFRAME e fondale (40–60 MB per città in public/data)
+pnpm prepare-data   # scarica e prepara terreno, ortofoto, toponimi, griglia REFRAME e fondale (in public/data: 37 MB Bellinzona, 200 MB Lugano)
 pnpm dev
 ```
 
 `pnpm prepare-data bellinzona` prepara una sola città, `pnpm prepare-data -- --force` rigenera tutto.
+Se cambia l'area di una città, terreno, vista d'insieme, toponimi e fondale si rifanno da soli (le ortofoto
+dei km² già scaricate restano).
 Aree, passo della griglia e risoluzione dell'ortofoto sono in cima a `scripts/prepare-data.mjs`.
 Serve Node 24 o più recente: lo script del fondale importa `src/geo.ts` così com'è, perché i conti di
-geodesia siano gli stessi della pagina. I tile swisstopo scaricati per il fondale (circa 160 MB per le
-due città) restano in `.cache`.
+geodesia siano gli stessi della pagina. I file scaricati restano in `.cache`: circa 460 MB di quote
+swissALTI3D e 310 MB di tile di edifici e alberi per le due città.
 
 ## Pubblicazione su GitHub Pages
 
 `.github/workflows/pages.yml` pubblica il sito a ogni push su `main`: scarica i dati swisstopo (in cache tra un
-deploy e l'altro, finché non cambiano `scripts/prepare-data.mjs` e `scripts/backdrop.mjs`), esegue `pnpm build`
+deploy e l'altro, finché non cambiano `scripts/prepare-data.mjs`, `scripts/backdrop.mjs`, `scripts/copernicus.mjs` e `src/lake.ts`), esegue `pnpm build`
 e carica `dist` su Pages. La build usa percorsi relativi (`--base ./`),
 quindi funziona con qualsiasi nome di repository. Nelle impostazioni del repository, sotto Pages, la sorgente
 deve essere "GitHub Actions". Per provare la build in locale sotto un sottopercorso come su Pages:
@@ -211,8 +223,10 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   Vale solo per gli edifici già scaricati.
 
 - Livelli di dettaglio del terreno (`src/terrain.ts`): quattro griglie (passo 4, 8, 20 e 40 m), scelte per
-  riquadri di 200 m, 25 per km². Per ogni riquadro e griglia si calcola lo scarto di quota rispetto alla
-  griglia piena (98° percentile, perché il massimo è dominato da poche pareti di roccia); a ogni frame il
+  riquadri di 200 m, 25 per km². Per ogni riquadro e griglia si conosce lo scarto di quota rispetto alla
+  griglia piena (98° percentile, perché il massimo è dominato da poche pareti di roccia): lo calcola la
+  preparazione dei dati (`src/terrainLod.ts`, in `terrain.lod`), perché nella pagina costava 3 ms per km²,
+  1.3 secondi prima del primo frame con i 400 km² di Lugano; a ogni frame il
   riquadro prende la griglia più grossolana il cui scarto proiettato resta sotto 2 pixel. Le griglie a 20 e
   40 m valgono per tutto il km². Scegliendo per km² interi, uno con un angolo vicino alla camera si
   disegnava tutto a 4 m, 125 mila triangoli: dal centro di Lugano il terreno passa da 2.2 a 0.5–0.6
@@ -225,7 +239,12 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   servono (pochi millisecondi per frame, tutte subito dopo un salto della camera) e si liberano dopo 8
   secondi senza essere mostrate; i buffer hanno normali e uv a 16 bit e non tengono una copia fuori dalla
   GPU. L'ortofoto di un km² si carica solo entro la distanza a cui un suo pixel ne copre più di uno a
-  schermo (circa 2–3 km su un monitor, meno su un telefono): oltre basta la vista d'insieme. `index.html`
+  schermo (circa 2–3 km su un monitor, meno su un telefono): oltre basta la vista d'insieme. La distanza
+  si calcola come se la vista d'insieme avesse almeno 3.2 m/px, anche a Lugano dove ne ha 4.9, e in memoria
+  restano al massimo le 80 ortofoto più vicine (100 mentre la camera si sposta): su un monitor ad alta
+  densità volando se ne accumulavano più di 200, oltre 1 GB. I km² senza la loro ortofoto, cioè tutti
+  quelli lontani, usano lo stesso materiale: three.js rimanda tutte le uniform a ogni cambio di materiale,
+  e con un materiale per km² il terreno lontano costava fino a 7 ms per frame di sole chiamate. `index.html`
   chiede `meta.json` e `terrain.dem` prima ancora che arrivi il codice della pagina. Un tile completo di
   edifici lascia la GPU dopo 10 secondi nascosto (i dati
   restano in memoria per le collisioni e three.js li rimanda quando serve), il fondale non tiene
@@ -242,28 +261,34 @@ cambiano la velocità di base in proporzione al gesto, con un tetto di cinque sc
   rimanda a tileset 1.0: la libreria avvisa per ogni tileset 1.1, qui l'avviso esce solo se il file usa
   qualcosa che non si sa leggere (un'estensione obbligatoria sconosciuta, più contenuti per tile) e dice che cosa.
 - Il lago (solo dove la città ne ha uno, `lakeLevel` in `src/cities.ts`) è un piano `Water` di three.js a 270.75 m: in swissALTI3D il Ceresio è piatto a 270.5 m e le
-  rive partono da circa 271.2 m, quindi il terreno nasconde l'acqua da solo senza maschera. La griglia
+  rive partono da circa 271.2 m, quindi lungo le rive il terreno nasconde l'acqua da solo. Il fondale è il
+  terreno in una fascia di 30 cm appena sotto l'acqua (`src/lake.ts`), e l'acqua c'è solo sopra le celle di
+  100 m che ne contengono: l'area di Lugano scende anche sotto il Ceresio (Lago Maggiore e Piano di Magadino
+  a 193–205 m, valle della Tresa) e un piano su tutta l'area li allagherebbe. La preparazione dei dati toglie
+  dalla fascia i nodi di pendio che la attraversano. La griglia
   segue la curvatura terrestre e le increspature si attenuano con la distanza per evitare ripetizioni.
   Nel riflesso entrano gli edifici entro 600 m e gli alberi entro 500 m. Il riflesso si disegna prima della
   scena, non a metà (vedi «Resa finale»). A vista ferma e scena stabile, il lago lo riutilizza per circa
   1/12 di secondo. Le onde continuano a muoversi a ogni frame.
 
-Dati © swisstopo.
+Dati © swisstopo. Le quote oltre confine sono del Copernicus DEM GLO-30: © DLR e.V. 2010–2014 e © Airbus
+Defence and Space GmbH 2014–2018, forniti nell'ambito di COPERNICUS dall'Unione europea e dall'ESA; tutti i
+diritti riservati.
 
 ## Fondale
 
 I tileset swisstopo di edifici e alberi hanno un solo livello di dettaglio: caricati così, la scena parte
 vuota e si riempie a pezzi, e girando la camera compaiono dal nulla prima i blocchi e poi i dettagli. Il
 fondale toglie il «dal nulla»: `scripts/backdrop.mjs`, dentro `pnpm prepare-data`, scarica una volta tutti i
-tile dell'area (a Lugano 4015 di edifici e 1373 di alberi) e ne ricava, per km²:
+tile dell'area (a Lugano 8144 di edifici e 4577 di alberi) e ne ricava, per km²:
 
 | File | Contenuto | Lugano | Quando si carica |
 | --- | --- | --- | --- |
-| `buildings/far-<E>_<N>.bin` | edifici con errore massimo di 4 m | 560 mila triangoli, 2.0 MB | tutti all'avvio, dal più vicino |
-| `buildings/mid-<E>_<N>.bin` | gli stessi con errore massimo di 1 m | 2.4 milioni di triangoli, 6.7 MB | i km² entro 2.6 km dalla camera |
-| `trees/<E>_<N>.bin` | posizione e altezza di ogni albero, tre byte l'uno | 529 mila alberi, 1.6 MB | i km² a portata degli alberi |
+| `buildings/far-<E>_<N>.bin` | edifici con errore massimo di 4 m | 835 mila triangoli, 3.2 MB | tutti all'avvio, dal più vicino |
+| `buildings/mid-<E>_<N>.bin` | gli stessi con errore massimo di 1 m | 4.0 milioni di triangoli, 11.1 MB | i km² entro 2.6 km dalla camera |
+| `trees/<E>_<N>.bin` | posizione e altezza di ogni albero, tre byte l'uno | 2.1 milioni di alberi, 6.6 MB | i km² a portata degli alberi |
 
-Più `buildings/index.json` e `trees/index.json` con l'elenco. I tile completi sono 9 milioni di triangoli.
+Più `buildings/index.json` e `trees/index.json` con l'elenco. I tile completi sono 15 milioni di triangoli.
 
 La pagina (`src/backdrop.ts`) mostra il livello a 4 m oltre i 2 km, quello a 1 m tra 700 m e 2 km, e il tile
 completo in streaming entro 700 m (su smartphone e tablet il livello a 1 m si ferma a 1.3 km). Ogni soglia sta dove l'errore del livello vale circa un pixel, e ogni

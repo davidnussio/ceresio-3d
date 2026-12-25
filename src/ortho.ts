@@ -12,14 +12,15 @@ import {
 	Vector4,
 	type WebGLRenderer,
 } from 'three';
-import type { GeoFrame } from './geo';
+import { type GeoFrame, overviewPieces } from './geo';
 
 /**
  * Ortofoto a più risoluzioni, campionata per coordinata LV95 e condivisa da terreno,
  * tetti e alberi:
  *
- *  - una vista d'insieme di tutta l'area (circa 2 m/px): un'immagine sola preparata con i dati,
- *    preceduta da una versione leggera (8 m/px) che arriva subito;
+ *  - una vista d'insieme di tutta l'area (da 2 a 5 m/px, secondo quanto è grande), preparata con i dati:
+ *    arriva a pezzi di 10 km e diventa una texture sola, preceduta da una versione leggera con un quarto
+ *    dei pixel per lato che arriva subito;
  *  - tre finestre mobili centrate davanti alla camera, riempite in streaming con i tile
  *    WMTS di SWISSIMAGE a 50, 25 e 10 cm/px.
  *
@@ -108,6 +109,9 @@ interface Layer {
 
 export const ORTHO_LAYERS = LEVELS.length;
 
+/** `part`: la parte dell'area che l'immagine copre, in frazioni dall'angolo sud-ovest. */
+type OverviewListener = (image: ImageBitmap, part: { x: number; y: number; width: number; height: number }) => void;
+
 /** GLSL: dichiarazioni e funzioni di campionamento. `lv` è in metri dall'angolo sud-ovest dell'area. */
 export const ORTHO_GLSL = /* glsl */ `
 uniform sampler2D uOverview;
@@ -151,8 +155,10 @@ export class Ortho {
 	/** Caselle già riempite: 8×8, un canale per finestra (vedi sopra). */
 	private valid: DataTexture;
 	private inflight = 0;
-	private overviewListeners: ((image: ImageBitmap) => void)[] = [];
-	/** Pixel per km² della vista d'insieme completa (non di quella leggera che la precede). */
+	private overviewListeners: OverviewListener[] = [];
+	/** Vista d'insieme completa in arrivo: la texture e i pezzi già decodificati, da copiarci uno per frame. */
+	private assembling: { tex: DataTexture; todo: { bitmap: ImageBitmap; x: number; y: number }[] } | null = null;
+	/** Pixel per km della vista d'insieme completa (non di quella leggera che la precede). */
 	readonly overviewPxPerKm: number;
 
 	constructor(frame: GeoFrame, renderer: WebGLRenderer) {
@@ -161,10 +167,8 @@ export class Ortho {
 		const { area } = frame.meta;
 		const anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-		// Vista d'insieme: 512 px per km² finché l'area sta in una texture da 4096 (lo decide prepare-data).
-		const kmE = (area.e1 - area.e0) / 1000;
-		const kmN = (area.n1 - area.n0) / 1000;
-		this.overviewPxPerKm = frame.meta.overviewPx ?? Math.min(512, Math.floor(4096 / Math.max(kmE, kmN)));
+		// Vista d'insieme: 512 px per km finché l'area sta in una texture da 4096 (lo decide prepare-data).
+		this.overviewPxPerKm = frame.meta.overviewPx;
 		// un colore medio finché non arriva la prima immagine
 		const placeholder = new DataTexture(new Uint8Array([0x5f, 0x6b, 0x52, 255]), 1, 1, RGBAFormat, UnsignedByteType);
 		placeholder.colorSpace = SRGBColorSpace;
@@ -215,37 +219,79 @@ export class Ortho {
 	}
 
 	/**
-	 * Chiamata con ogni immagine della vista d'insieme appena decodificata (prima la leggera, poi la
-	 * completa), capovolta: la riga 0 è il sud. L'immagine vale solo durante la chiamata. Va
+	 * Chiamata con ogni immagine della vista d'insieme appena decodificata, capovolta (la riga 0 è il sud):
+	 * prima la leggera, poi i pezzi della completa. L'immagine vale solo durante la chiamata. Va
 	 * registrata nello stesso giro di eventi in cui si crea `Ortho`.
 	 */
-	onOverview(fn: (image: ImageBitmap) => void) {
+	onOverview(fn: OverviewListener) {
 		this.overviewListeners.push(fn);
 	}
 
+	/** Mette in uso una vista d'insieme: gli shader condividono l'oggetto uniform, basta cambiarne il valore. */
+	private showOverview(tex: Texture) {
+		const old = this.uniforms.uOverview.value as Texture;
+		this.uniforms.uOverview.value = tex;
+		old.dispose();
+	}
+
 	private async loadOverview(anisotropy: number) {
-		for (const name of ['overview-low.jpg', 'overview.jpg']) {
-			try {
-				const res = await fetch(this.frame.dataUrl(name));
-				if (!res.ok) throw new Error(String(res.status));
-				// decodifica fuori dal thread principale; capovolta qui perché le ImageBitmap ignorano flipY
-				const bitmap = await createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
-				for (const fn of this.overviewListeners) fn(bitmap);
-				const tex = new Texture(bitmap);
-				tex.flipY = false;
-				tex.colorSpace = SRGBColorSpace;
-				tex.anisotropy = anisotropy;
-				tex.userData.size = [bitmap.width, bitmap.height];
-				tex.onUpdate = () => bitmap.close(); // dopo l'invio alla GPU
-				tex.needsUpdate = true;
-				// gli shader condividono questo oggetto uniform: basta cambiarne il valore
-				const old = this.uniforms.uOverview.value as Texture;
-				this.uniforms.uOverview.value = tex;
-				old.dispose();
-			} catch (err) {
-				console.warn(`Vista d'insieme: ${name} non caricata (esegui "pnpm prepare-data")`, err);
-			}
+		const decode = async (name: string) => {
+			const res = await fetch(this.frame.dataUrl(name));
+			if (!res.ok) throw new Error(`${name}: ${res.status}`);
+			// decodifica fuori dal thread principale; capovolta qui perché le ImageBitmap ignorano flipY
+			return createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
+		};
+		const { width, height, pieces } = overviewPieces(this.frame.meta);
+		try {
+			const bitmap = await decode('overview-low.jpg');
+			for (const fn of this.overviewListeners) fn(bitmap, { x: 0, y: 0, width: 1, height: 1 });
+			const tex = new Texture(bitmap);
+			tex.flipY = false;
+			tex.colorSpace = SRGBColorSpace;
+			tex.anisotropy = anisotropy;
+			tex.onUpdate = () => bitmap.close(); // dopo l'invio alla GPU
+			tex.needsUpdate = true;
+			this.showOverview(tex);
+		} catch (err) {
+			console.warn('Vista d\'insieme leggera non caricata (esegui "pnpm prepare-data")', err);
 		}
+		// La completa è una texture sola anche se arriva a pezzi: i telefoni concedono pochi campionatori.
+		// Qui se ne riserva lo spazio sulla GPU; i pezzi ci entrano uno per frame (vedi update) e la texture
+		// prende il posto della leggera quando ci sono tutti.
+		try {
+			const bitmaps = await Promise.all(
+				pieces.map(async (piece) => {
+					const bitmap = await decode(piece.name);
+					for (const fn of this.overviewListeners) fn(bitmap, { x: piece.x / width, y: piece.y / height, width: piece.width / width, height: piece.height / height });
+					return bitmap;
+				}),
+			);
+			const tex = new DataTexture(null, width, height, RGBAFormat, UnsignedByteType);
+			tex.source.dataReady = false; // solo lo spazio: nessun pixel da mandare
+			tex.colorSpace = SRGBColorSpace;
+			tex.generateMipmaps = true;
+			tex.minFilter = LinearMipmapLinearFilter;
+			tex.magFilter = LinearFilter;
+			tex.anisotropy = anisotropy;
+			tex.needsUpdate = true;
+			this.assembling = { tex, todo: pieces.map((piece, i) => ({ bitmap: bitmaps[i], x: piece.x, y: piece.y })) };
+		} catch (err) {
+			console.warn('Vista d\'insieme completa non caricata (esegui "pnpm prepare-data")', err);
+		}
+	}
+
+	/** Copia nella vista d'insieme completa un pezzo già decodificato: sono fino a 16 MB da mandare alla GPU. */
+	private assemble() {
+		if (!this.assembling) return;
+		const { tex, todo } = this.assembling;
+		const { bitmap, x, y } = todo.pop()!;
+		// i livelli di mipmap si rifanno una volta sola, con l'ultimo pezzo
+		tex.generateMipmaps = todo.length === 0;
+		this.renderer.copyTextureToTexture(new Texture(bitmap), tex, null, new Vector2(x, y));
+		bitmap.close();
+		if (todo.length) return;
+		this.showOverview(tex);
+		this.assembling = null;
 	}
 
 	/**
@@ -255,6 +301,7 @@ export class Ortho {
 	 * @param agl   altezza della camera dal suolo
 	 */
 	update(dt: number, e: number, n: number, dirE: number, dirN: number, agl: number) {
+		this.assemble();
 		const { area } = this.frame.meta;
 		const wanted: { layer: Layer; slot: Slot; index: number; d: number; li: number }[] = [];
 		let uploads = 0;

@@ -35,7 +35,7 @@ jobs:
           path: |
             .cache
             public/data
-          key: swisstopo-${{ hashFiles('scripts/prepare-data.mjs', 'scripts/backdrop.mjs') }}
+          key: swisstopo-${{ hashFiles('scripts/prepare-data.mjs', 'scripts/backdrop.mjs', 'scripts/copernicus.mjs', 'src/lake.ts') }}
       - run: pnpm prepare-data
       - run: pnpm build
       - uses: actions/configure-pages@v6

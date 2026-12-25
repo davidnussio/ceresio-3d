@@ -25,11 +25,44 @@ export interface Meta {
 	/** Quote di `terrain.dem`: quota = min + valore a 16 bit * scale. */
 	terrain: { min: number; scale: number };
 	orthoPx: number;
-	/** Pixel per km² di `overview.jpg`. */
-	overviewPx?: number;
+	/** Pixel per km della vista d'insieme completa. */
+	overviewPx: number;
+	/** Lato in km dei pezzi in cui è scritta la vista d'insieme completa (vedi overviewPieces). */
+	overviewKm: number;
 	geo: { spacing: number; cols: number; rows: number; lat: number[]; lon: number[]; dh: number[] };
 	/** Formato del fondale in `buildings/` e `trees/` (scripts/backdrop.mjs); manca nei dati preparati prima che esistesse. */
 	backdrop?: number;
+}
+
+/** Un pezzo della vista d'insieme: il file e il suo posto nell'immagine intera, in pixel dall'angolo sud-ovest. */
+export interface OverviewPiece {
+	name: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/**
+ * La vista d'insieme completa, come la scrive buildOverview in scripts/prepare-data.mjs: a pezzi quadrati
+ * di `overviewKm` da sud-ovest, gli ultimi tagliati sul bordo dell'area. Il servizio WMS non dà 20 km in
+ * un'immagine sola.
+ */
+export function overviewPieces(meta: Meta): { width: number; height: number; pieces: OverviewPiece[] } {
+	const { area, overviewPx, overviewKm } = meta;
+	const kmE = (area.e1 - area.e0) / 1000;
+	const kmN = (area.n1 - area.n0) / 1000;
+	const pieces: OverviewPiece[] = [];
+	for (let row = 0; row * overviewKm < kmN; row++)
+		for (let column = 0; column * overviewKm < kmE; column++)
+			pieces.push({
+				name: `overview-${column}_${row}.jpg`,
+				x: column * overviewKm * overviewPx,
+				y: row * overviewKm * overviewPx,
+				width: Math.min(overviewKm, kmE - column * overviewKm) * overviewPx,
+				height: Math.min(overviewKm, kmN - row * overviewKm) * overviewPx,
+			});
+	return { width: kmE * overviewPx, height: kmN * overviewPx, pieces };
 }
 
 /**

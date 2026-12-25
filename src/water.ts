@@ -16,6 +16,8 @@ import {
 } from 'three';
 import { Water } from 'three/examples/jsm/objects/Water.js';
 import type { GeoFrame } from './geo';
+import { isLakeBed, LAKE_BED_DEPTH, LAKE_BED_TOP } from './lake';
+import { LOD_HIGH, LOD_LOW, LOD_VALUES, TILE_COUNT, TILES } from './terrainLod';
 
 /** Normal map ripetibile: somma di onde con vettori d'onda interi sul toro. */
 function makeWaterNormals(): DataTexture {
@@ -66,12 +68,51 @@ function makeWaterNormals(): DataTexture {
 }
 
 /**
+ * Quali celle della griglia dell'acqua (lato `spacing`, da sud-ovest e per righe) hanno sotto del lago:
+ * solo lì serve la superficie. `lod` sono i numeri di `src/terrainLod.ts`: con le quote estreme di un
+ * riquadro del terreno quasi mai serve guardarne i nodi.
+ */
+function lakeCells(frame: GeoFrame, lod: Float32Array, level: number, spacing: number) {
+	const { heights } = frame;
+	const { area, step, cols } = frame.meta;
+	const kmE = (area.e1 - area.e0) / 1000;
+	const kmN = (area.n1 - area.n0) / 1000;
+	const per = 1000 / TILES / spacing; // celle per lato di un riquadro
+	const nodes = spacing / step; // nodi per lato di una cella
+	const columns = (area.e1 - area.e0) / spacing;
+	const cells = new Uint8Array(columns * ((area.n1 - area.n0) / spacing));
+	for (let km = 0; km < kmE * kmN; km++)
+		for (let t = 0; t < TILE_COUNT; t++) {
+			const low = lod[km * LOD_VALUES + LOD_LOW + t];
+			const high = lod[km * LOD_VALUES + LOD_HIGH + t];
+			if (low >= level - LAKE_BED_TOP || high < level - LAKE_BED_DEPTH) continue; // tutto riva, o tutto più in basso
+			// Tutto fondale, oppure un riquadro di riva o che scende sotto la fascia (l'emissario, un pendio
+			// verso un altro lago): lì bisogna guardare cella per cella se un nodo è fondale.
+			const whole = low >= level - LAKE_BED_DEPTH && high < level - LAKE_BED_TOP;
+			const c0 = ((km % kmE) * TILES + (t % TILES)) * per;
+			const r0 = (Math.floor(km / kmE) * TILES + Math.floor(t / TILES)) * per;
+			for (let r = r0; r < r0 + per; r++)
+				for (let c = c0; c < c0 + per; c++) {
+					let lake = whole;
+					for (let j = 0; j <= nodes && !lake; j++)
+						for (let i = 0; i <= nodes && !lake; i++) lake = isLakeBed(heights[(r * nodes + j) * cols + c * nodes + i], level);
+					if (lake) cells[r * columns + c] = 1;
+				}
+		}
+	return cells;
+}
+
+/**
  * Superficie del lago con riflessi in tempo reale (Water di three.js).
  * La griglia segue la curvatura terrestre: su 4 km dal centro la superficie
- * scende di oltre un metro rispetto al piano tangente.
+ * scende di oltre un metro rispetto al piano tangente. C'è solo dove sotto c'è del lago: il resto
+ * dell'area può stare più in basso dell'acqua (il Piano di Magadino, il Lago Maggiore) e in ogni caso
+ * lì lo shader dell'acqua girerebbe per pixel che il terreno poi copre.
  */
 export function createLake(
 	frame: GeoFrame,
+	/** Scarti e quote dei riquadri del terreno (src/terrainLod.ts). */
+	lod: Float32Array,
 	/** Quota LN02 della superficie dell'acqua (vedi `City.lakeLevel`). */
 	level: number,
 	sunDirection: Vector3,
@@ -101,9 +142,11 @@ export function createLake(
 			pos.set([p.x, -p.z, p.y - center.y], i * 3);
 			uv.set([c / (cols - 1), r / (rows - 1)], i * 2);
 		}
+	const lake = lakeCells(frame, lod, level, SPACING);
 	const index: number[] = [];
 	for (let r = 0; r < rows - 1; r++)
 		for (let c = 0; c < cols - 1; c++) {
+			if (!lake[r * (cols - 1) + c]) continue;
 			const a = r * cols + c;
 			const b = a + 1;
 			const d = a + cols;

@@ -1,7 +1,9 @@
 // Scarica e prepara i dati swisstopo per ogni città, in public/data/<città>/:
-//   - swissALTI3D (2 m) da STAC  -> terrain.dem (quote LN02 a 16 bit, differenze compresse con gzip)
-//   - SWISSIMAGE da WMS          -> ortho/<E>_<N>.jpg (un file per km²), overview.jpg e overview-low.jpg
-//                                   (tutta l'area in un'immagine sola, a 2 e a 8 m/px circa)
+//   - swissALTI3D (2 m) da STAC  -> terrain.dem (quote LN02 a 16 bit, differenze compresse con gzip) e
+//                                   terrain.lod (scarto dei livelli di dettaglio, src/terrainLod.ts)
+//   - Copernicus DEM GLO-30      -> le quote dei km² che swissALTI3D non ha, oltre confine (scripts/copernicus.mjs)
+//   - SWISSIMAGE da WMS          -> ortho/<E>_<N>.jpg (un file per km²), overview-<colonna>_<riga>.jpg (tutta
+//                                   l'area a pezzi di 10 km) e overview-low.jpg (tutta l'area in un'immagine leggera)
 //   - REFRAME (LV95 -> WGS84)    -> griglia lat/lon/ondulazione in meta.json
 //   - swissNAMES3D (toponimi)     -> names.json
 //   - swissBUILDINGS3D e vegetazione (3D Tiles) -> buildings/ e trees/: il fondale, cioè edifici
@@ -9,30 +11,42 @@
 // più i decoder Draco di three.js in public/draco (servono per gli edifici 3D).
 //
 // Uso: node scripts/prepare-data.mjs [--force] [lugano bellinzona …]   (senza nomi: tutte)
+// Se l'area di una città è cambiata, quello che ne dipende si rifà da solo, senza --force.
 
 import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { fromArrayBuffer } from 'geotiff';
 import { BACKDROP_FORMAT, buildBackdrop } from './backdrop.mjs';
+import { loadCopernicus } from './copernicus.mjs';
+import { CITIES as CITY_SETTINGS } from '../src/cities.ts';
+import { markLake } from '../src/lake.ts';
+import { analyzeTerrain, encodeLod } from '../src/terrainLod.ts';
 
 // Area di ogni città in LV95 (EPSG:2056), allineata al chilometro.
 // Il resto della configurazione (lago, luoghi) è in src/cities.ts.
 const CITIES = {
-	lugano: { e0: 2714000, e1: 2722000, n0: 1092000, n1: 1105000 }, // a nord fino alla Capriasca (Origlio, Ponte Capriasca, Tesserete)
+	// a nord fino al Camoghè (E 2725.6, N 1110.6: per averlo dentro serve anche l'est fino al Gazzirola),
+	// a ovest fino alla cresta dal Monte Lema (E 2707.9) al Tamaro, che da Lugano chiude l'orizzonte
+	lugano: { e0: 2707000, e1: 2727000, n0: 1092000, n1: 1112000 },
 	bellinzona: { e0: 2718000, e1: 2726000, n0: 1113000, n1: 1120000 },
 };
 const STEP = 4; // passo della griglia del terreno in metri
 const ORTHO_PX = 1024; // pixel per lato di ogni km² di ortofoto
 const OVERVIEW_MAX = 4096; // lato massimo dell'ortofoto d'insieme
 const OVERVIEW_LOW = 4; // la versione leggera ha un quarto dei pixel per lato
+// La vista d'insieme si chiede al WMS a pezzi di questo lato: 20 km a 4080 px in una richiesta sola non
+// arrivano (504 dopo 90 secondi), 10 km sì. La pagina li riunisce in una texture (src/ortho.ts).
+const OVERVIEW_KM = 10;
+const FEATHER = 200; // m: fascia in cui le quote Copernicus si raccordano a quelle swissALTI3D
 const args = process.argv.slice(2);
 const FORCE = args.includes('--force');
 const chosen = args.filter((a) => !a.startsWith('-'));
 for (const id of chosen) if (!CITIES[id]) throw new Error(`Città sconosciuta: ${id} (disponibili: ${Object.keys(CITIES).join(', ')})`);
 
 const CACHE = '.cache';
-// Città in lavorazione: le funzioni qui sotto leggono AREA, OUT e kmTiles.
-let AREA, OUT, kmTiles;
+// Città in lavorazione: le funzioni qui sotto leggono AREA, OUT, LAKE (la quota del suo lago, se ne ha uno) e kmTiles.
+// REBUILD: rifare anche quello che c'è già, perché lo chiede --force o perché l'area è cambiata.
+let AREA, OUT, LAKE, kmTiles, REBUILD;
 
 const exists = (p) => access(p).then(() => true, () => false);
 
@@ -135,12 +149,83 @@ async function listAltiTiles() {
 	return best;
 }
 
+/**
+ * Quote dei pixel che swissALTI3D non ha: i km² oltre confine (i suoi tile toccano tutti la Svizzera) e i
+ * pixel senza dato. Vengono dal Copernicus DEM, che è un modello della superficie e sta qualche metro più
+ * in alto: lungo il bordo dei dati swisstopo si prende lo scarto tra i due e lo si porta a zero in FEATHER
+ * metri, un anello di pixel alla volta, così tra un km² e l'altro non resta un gradino.
+ */
+async function fillHoles(mosaic, mw, mh, RES) {
+	const isHole = (i) => Number.isNaN(mosaic[i]);
+	const around = (i, fn) => {
+		const x = i % mw;
+		if (x > 0) fn(i - 1);
+		if (x < mw - 1) fn(i + 1);
+		if (i >= mw) fn(i - mw);
+		if (i < mosaic.length - mw) fn(i + mw);
+	};
+	// primo anello: i pixel senza quota che ne toccano uno con la quota
+	let holes = 0;
+	let ring = [];
+	const queued = new Uint8Array(mosaic.length);
+	for (let i = 0; i < mosaic.length; i++) {
+		if (!isHole(i)) continue;
+		holes++;
+		let edge = false;
+		around(i, (j) => (edge ||= !isHole(j)));
+		if (edge) {
+			ring.push(i);
+			queued[i] = 1;
+		}
+	}
+	if (!holes) return;
+	console.log(`terreno: ${((holes * RES * RES) / 1e6).toFixed(1)} km² senza quote swissALTI3D, presi dal Copernicus DEM`);
+
+	let [lon0, lat0, lon1, lat1] = [Infinity, Infinity, -Infinity, -Infinity];
+	for (const e of [AREA.e0, AREA.e1])
+		for (const n of [AREA.n0, AREA.n1]) {
+			const { lon, lat } = lv95ToWgs84Approx(e, n);
+			lon0 = Math.min(lon0, lon); lat0 = Math.min(lat0, lat);
+			lon1 = Math.max(lon1, lon); lat1 = Math.max(lat1, lat);
+		}
+	const sample = await loadCopernicus({ lon0, lat0, lon1, lat1 }, CACHE);
+	const copernicus = (i) => {
+		const x = i % mw;
+		const { lon, lat } = lv95ToWgs84Approx(AREA.e0 + (x + 0.5) * RES, AREA.n0 + ((i - x) / mw + 0.5) * RES);
+		return sample(lon, lat);
+	};
+
+	const rings = FEATHER / RES;
+	for (let d = 1; d <= rings && ring.length; d++) {
+		// le quote dell'anello si scrivono tutte insieme: ognuna dipende solo dagli anelli precedenti
+		const values = ring.map((i) => {
+			let sum = 0, count = 0;
+			around(i, (j) => {
+				if (isHole(j)) return;
+				sum += mosaic[j] - copernicus(j);
+				count++;
+			});
+			return copernicus(i) + ((sum / count) * (rings - d)) / (rings - d + 1);
+		});
+		ring.forEach((i, k) => (mosaic[i] = values[k]));
+		const next = [];
+		for (const i of ring)
+			around(i, (j) => {
+				if (!isHole(j) || queued[j]) return;
+				queued[j] = 1;
+				next.push(j);
+			});
+		ring = next;
+	}
+	for (let i = 0; i < mosaic.length; i++) if (isHole(i)) mosaic[i] = copernicus(i);
+}
+
 async function buildTerrain() {
 	const cols = (AREA.e1 - AREA.e0) / STEP + 1;
 	const rows = (AREA.n1 - AREA.n0) / STEP + 1;
 	const out = `${OUT}/terrain.dem`;
 	await rm(`${OUT}/terrain.bin`, { force: true }); // formato precedente
-	if (!FORCE && (await exists(out)) && (await exists(`${OUT}/meta.json`))) {
+	if (!REBUILD && (await exists(out)) && (await exists(`${OUT}/meta.json`))) {
 		const { terrain } = JSON.parse(await readFile(`${OUT}/meta.json`, 'utf8'));
 		if (terrain) {
 			console.log('terreno: già presente');
@@ -160,10 +245,7 @@ async function buildTerrain() {
 	await pool(kmTiles, 4, async ({ e, n }) => {
 		const key = `${e / 1000}-${n / 1000}`;
 		const info = available.get(key);
-		if (!info) {
-			console.warn(`  manca ${key}`);
-			return;
-		}
+		if (!info) return; // oltre confine: vedi fillHoles
 		const file = `${CACHE}/alti/${key}_${info.year}.tif`;
 		let bytes;
 		if (await exists(file)) bytes = await readFile(file);
@@ -194,24 +276,7 @@ async function buildTerrain() {
 		console.log(`  ok ${key} (${info.year})`);
 	});
 
-	// Buchi (zone fuori copertura): riempiti con la media dei vicini, poi con una quota fissa.
-	for (let pass = 0; pass < 50; pass++) {
-		let holes = 0;
-		const copy = mosaic.slice();
-		for (let y = 0; y < mh; y++)
-			for (let x = 0; x < mw; x++) {
-				if (!Number.isNaN(copy[y * mw + x])) continue;
-				let s = 0, c = 0;
-				for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-					const v = copy[(y + dy) * mw + (x + dx)];
-					if (x + dx >= 0 && x + dx < mw && y + dy >= 0 && y + dy < mh && !Number.isNaN(v)) { s += v; c++; }
-				}
-				if (c) mosaic[y * mw + x] = s / c;
-				else holes++;
-			}
-		if (!holes) break;
-	}
-	for (let i = 0; i < mosaic.length; i++) if (Number.isNaN(mosaic[i])) mosaic[i] = 271;
+	await fillHoles(mosaic, mw, mh, RES);
 
 	// Campionamento bilineare sui nodi della griglia (riga 0 = sud).
 	const heights = new Float32Array(cols * rows);
@@ -226,12 +291,20 @@ async function buildTerrain() {
 			heights[r * cols + c] = a * (1 - ty) + b * ty;
 		}
 	}
-	const { min, scale, data } = encodeHeights(heights, cols, rows);
+	let { min, scale, data } = encodeHeights(heights, cols, rows);
+	// le quote come le vedrà la pagina, arrotondate
+	let seen = decodeHeights(data, cols, rows, { min, scale });
+	if (LAKE !== undefined) {
+		// Nella fascia di quota del fondale resta solo il lago (src/lake.ts). Si guarda sulle quote arrotondate:
+		// l'arrotondamento sposta un nodo di un centimetro o due, anche dentro la fascia.
+		console.log(`terreno: ${markLake(seen, cols, rows, LAKE)} nodi alla quota del lago che non sono lago, spostati`);
+		({ min, scale, data } = encodeHeights(seen, cols, rows));
+		seen = decodeHeights(data, cols, rows, { min, scale });
+	}
 	await writeFile(out, data);
 	const terrain = { min, scale };
 	console.log(`terreno: ${cols}×${rows} nodi scritti, ${(data.length / 1e6).toFixed(1)} MB, passo di quota ${(scale * 100).toFixed(1)} cm`);
-	// le quote come le vedrà la pagina, arrotondate
-	return { cols, rows, terrain, heights: decodeHeights(data, cols, rows, terrain) };
+	return { cols, rows, terrain, heights: seen };
 }
 
 // ---------------------------------------------------------------- ortofoto
@@ -249,23 +322,36 @@ async function buildOrtho() {
 	console.log(`ortofoto: ${done} nuove immagini`);
 }
 
-/** Tutta l'area in un'immagine sola: quella che si vede da lontano e nella minimappa. */
+/**
+ * Tutta l'area, come si vede da lontano e nella minimappa: una versione leggera in un'immagine sola e
+ * quella completa a pezzi di OVERVIEW_KM (da sud-ovest: colonna verso est, riga verso nord).
+ */
 async function buildOverview() {
 	const kmE = (AREA.e1 - AREA.e0) / 1000;
 	const kmN = (AREA.n1 - AREA.n0) / 1000;
 	// multiplo di OVERVIEW_LOW, perché anche la versione leggera abbia un numero intero di pixel
 	const px = Math.min(512, Math.floor(OVERVIEW_MAX / Math.max(kmE, kmN) / OVERVIEW_LOW) * OVERVIEW_LOW);
-	for (const [name, perKm] of [['overview.jpg', px], ['overview-low.jpg', px / OVERVIEW_LOW]]) {
+	await rm(`${OUT}/overview.jpg`, { force: true }); // formato precedente: un'immagine sola
+	const images = [{ name: 'overview-low.jpg', e0: AREA.e0, n0: AREA.n0, e1: AREA.e1, n1: AREA.n1, perKm: px / OVERVIEW_LOW }];
+	const side = OVERVIEW_KM * 1000;
+	for (let row = 0; AREA.n0 + row * side < AREA.n1; row++)
+		for (let column = 0; AREA.e0 + column * side < AREA.e1; column++) {
+			const e0 = AREA.e0 + column * side;
+			const n0 = AREA.n0 + row * side;
+			images.push({ name: `overview-${column}_${row}.jpg`, e0, n0, e1: Math.min(e0 + side, AREA.e1), n1: Math.min(n0 + side, AREA.n1), perKm: px });
+		}
+	await pool(images, 2, async ({ name, e0, n0, e1, n1, perKm }) => {
 		const file = `${OUT}/${name}`;
-		if (!FORCE && (await exists(file))) continue;
+		if (!REBUILD && (await exists(file))) return;
+		const width = ((e1 - e0) / 1000) * perKm;
+		const height = ((n1 - n0) / 1000) * perKm;
 		const url =
 			'https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.swissimage' +
-			`&STYLES=&CRS=EPSG:2056&BBOX=${AREA.e0},${AREA.n0},${AREA.e1},${AREA.n1}` +
-			`&WIDTH=${kmE * perKm}&HEIGHT=${kmN * perKm}&FORMAT=image/jpeg`;
+			`&STYLES=&CRS=EPSG:2056&BBOX=${e0},${n0},${e1},${n1}&WIDTH=${width}&HEIGHT=${height}&FORMAT=image/jpeg`;
 		const bytes = await fetchRetry(url, 'bin');
 		await writeFile(file, bytes);
-		console.log(`ortofoto d'insieme: ${name}, ${kmE * perKm}×${kmN * perKm} px, ${(bytes.length / 1e6).toFixed(1)} MB`);
-	}
+		console.log(`ortofoto d'insieme: ${name}, ${width}×${height} px, ${(bytes.length / 1e6).toFixed(1)} MB`);
+	});
 	return px;
 }
 
@@ -291,9 +377,12 @@ async function buildGeoGrid() {
 }
 
 // ---------------------------------------------------------------- toponimi
+const NAMES_RESOLUTION = 8; // m/px della carta a cui si chiedono i toponimi
 // Tipi swissNAMES3D usati e categoria per la minimappa (l'ordine è la priorità).
 const NAME_KINDS = {
 	See: 'lago',
+	'Alpiner Gipfel': 'vetta',
+	Hauptgipfel: 'vetta', // Camoghè, Monte Tamaro, Gazzirola
 	Gipfel: 'vetta',
 	Haupthuegel: 'vetta',
 	Huegel: 'vetta',
@@ -358,14 +447,16 @@ function linePoint(lines) {
 
 async function buildNames(cols, heights) {
 	const out = `${OUT}/names.json`;
-	if (!FORCE && (await exists(out))) {
+	if (!REBUILD && (await exists(out))) {
 		console.log('toponimi: già presenti');
 		return;
 	}
 	const { e0, n0, e1, n1 } = AREA;
+	// Il servizio risponde come una carta alla scala di `imageDisplay`: con un'area grande in pochi pixel
+	// restano solo i nomi principali (su 20 km in 1000 px, 161 in tutto). La scala è quindi fissa.
 	const base =
 		'https://api3.geo.admin.ch/rest/services/api/MapServer/identify?geometryType=esriGeometryEnvelope' +
-		`&geometry=${e0},${n0},${e1},${n1}&imageDisplay=1000,1000,96&mapExtent=${e0},${n0},${e1},${n1}` +
+		`&geometry=${e0},${n0},${e1},${n1}&imageDisplay=${(e1 - e0) / NAMES_RESOLUTION},${(n1 - n0) / NAMES_RESOLUTION},96&mapExtent=${e0},${n0},${e1},${n1}` +
 		'&tolerance=0&layers=all:ch.swisstopo.swissnames3d&sr=2056&returnGeometry=true&geometryFormat=geojson&limit=200';
 	const features = [];
 	for (let offset = 0; ; offset += 200) {
@@ -411,20 +502,30 @@ await mkdir(`${CACHE}/alti`, { recursive: true });
 for (const id of chosen.length ? chosen : Object.keys(CITIES)) {
 	console.log(`\n== ${id}`);
 	AREA = CITIES[id];
+	LAKE = CITY_SETTINGS.find((city) => city.id === id)?.lakeLevel;
 	OUT = `public/data/${id}`;
 	kmTiles = [];
 	for (let n = AREA.n0; n < AREA.n1; n += 1000)
 		for (let e = AREA.e0; e < AREA.e1; e += 1000) kmTiles.push({ e, n });
 	await mkdir(`${OUT}/ortho`, { recursive: true });
+	// Area diversa da quella dei dati già scritti: terreno, vista d'insieme, toponimi e fondale si rifanno.
+	// Le ortofoto dei km² no: il nome dice dove stanno. meta.json si scrive per ultimo, quindi una
+	// preparazione interrotta a metà riparte da qui.
+	const previous = await readFile(`${OUT}/meta.json`, 'utf8').then((text) => JSON.parse(text).area, () => null);
+	const moved = previous !== null && Object.keys(AREA).some((key) => previous[key] !== AREA[key]);
+	if (moved) console.log("area cambiata: rifaccio terreno, vista d'insieme, toponimi e fondale");
+	REBUILD = FORCE || moved;
 
 	const { cols, rows, terrain, heights } = await buildTerrain();
+	// dalle quote come le vedrà la pagina; si riscrive sempre, costa un secondo
+	await writeFile(`${OUT}/terrain.lod`, gzipSync(encodeLod(analyzeTerrain(heights, { area: AREA, step: STEP, cols })), { level: 9 }));
 	await buildOrtho();
 	const overviewPx = await buildOverview();
 	const geo = await buildGeoGrid();
 	await buildNames(cols, heights);
 
-	const meta = { area: AREA, step: STEP, cols, rows, terrain, orthoPx: ORTHO_PX, overviewPx, geo, backdrop: BACKDROP_FORMAT };
-	await buildBackdrop({ meta, heights, out: OUT, cache: CACHE, force: FORCE, fetchRetry, pool });
+	const meta = { area: AREA, step: STEP, cols, rows, terrain, orthoPx: ORTHO_PX, overviewPx, overviewKm: OVERVIEW_KM, geo, backdrop: BACKDROP_FORMAT };
+	await buildBackdrop({ meta, heights, out: OUT, cache: CACHE, force: REBUILD, fetchRetry, pool });
 
 	await writeFile(`${OUT}/meta.json`, JSON.stringify(meta, null, '\t'));
 	console.log(`fatto: ${OUT}/meta.json`);

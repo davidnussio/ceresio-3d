@@ -1,6 +1,6 @@
 import type { PerspectiveCamera } from 'three';
 import { isWheelNotch, type NavigatorControls } from './controls';
-import type { GeoFrame } from './geo';
+import { type GeoFrame, overviewPieces } from './geo';
 
 const MOSAIC_PX_PER_KM = 160; // risoluzione del mosaico di ortofoto finché la mappa resta piccola
 const SMALL_SIZE = 210; // px, lato della minimappa
@@ -56,15 +56,18 @@ export class Minimap {
 	private moved = 0;
 	private detail: 'no' | 'loading' | 'done' = 'no';
 
-	/** Ortofoto di tutta l'area (riga 0 = sud, come la fornisce `Ortho.onOverview`): diventa lo sfondo. */
-	setOverview(image: ImageBitmap) {
+	/**
+	 * Ortofoto dell'area o di una sua parte (riga 0 = sud, come la fornisce `Ortho.onOverview`): diventa
+	 * lo sfondo. `part` è la parte coperta, in frazioni dall'angolo sud-ovest.
+	 */
+	setOverview(image: ImageBitmap, part: { x: number; y: number; width: number; height: number }) {
 		if (this.detail === 'done') return; // c'è già il mosaico dettagliato
 		const { width, height } = this.mosaic;
 		const ctx = this.mosaic.getContext('2d')!;
 		ctx.save();
 		ctx.translate(0, height);
 		ctx.scale(1, -1);
-		ctx.drawImage(image, 0, 0, width, height);
+		ctx.drawImage(image, part.x * width, part.y * height, part.width * width, part.height * height);
 		ctx.restore();
 		this.last = 0; // ridisegna subito
 	}
@@ -240,18 +243,27 @@ export class Minimap {
 			const { area, overviewPx } = this.frame.meta;
 			const wKm = (area.e1 - area.e0) / 1000;
 			const hKm = (area.n1 - area.n0) / 1000;
-			const perKm = Math.min(overviewPx ?? 512, Math.floor(Math.sqrt(DETAIL_PIXELS / (wKm * hKm))));
+			const perKm = Math.min(overviewPx, Math.floor(Math.sqrt(DETAIL_PIXELS / (wKm * hKm))));
 			if (perKm <= MOSAIC_PX_PER_KM) return;
-			const res = await fetch(this.frame.dataUrl('overview.jpg'));
-			if (!res.ok) throw new Error(String(res.status));
-			const image = await createImageBitmap(await res.blob());
+			const { height, pieces } = overviewPieces(this.frame.meta);
+			const images = await Promise.all(
+				pieces.map(async (piece) => {
+					const res = await fetch(this.frame.dataUrl(piece.name));
+					if (!res.ok) throw new Error(`${piece.name}: ${res.status}`);
+					return createImageBitmap(await res.blob());
+				}),
+			);
 			const mosaic = document.createElement('canvas');
 			mosaic.width = Math.round(wKm * perKm);
 			mosaic.height = Math.round(hKm * perKm);
 			const ctx = mosaic.getContext('2d')!;
 			ctx.imageSmoothingQuality = 'high';
-			ctx.drawImage(image, 0, 0, mosaic.width, mosaic.height);
-			image.close();
+			// i pezzi contano da sud, il canvas da nord
+			const scale = perKm / overviewPx;
+			pieces.forEach((piece, i) => {
+				ctx.drawImage(images[i], piece.x * scale, (height - piece.y - piece.height) * scale, piece.width * scale, piece.height * scale);
+				images[i].close();
+			});
 			this.mosaic = mosaic;
 			this.detail = 'done';
 			this.last = 0;

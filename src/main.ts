@@ -15,6 +15,7 @@ import { PathTour, STYLES, type TourStyle } from './path';
 import { createPost } from './post';
 import { createResolution } from './resolution';
 import { buildTerrain } from './terrain';
+import { analyzeTerrain, loadLod } from './terrainLod';
 import { isTouchDevice, pressKey, TouchControls } from './touch';
 import { createTrees } from './trees';
 import { createLake } from './water';
@@ -66,10 +67,11 @@ async function main() {
 	const early = (window as { __early?: { id: string; meta: Promise<Response>; terrain: Promise<Response> } }).__early;
 	const request = (file: 'meta' | 'terrain', name: string) => (early?.id === city.id ? early[file] : fetch(dataUrl(dataDir, name)));
 	const terrainRes = request('terrain', 'terrain.dem');
+	const lodRes = fetch(dataUrl(dataDir, 'terrain.lod'));
 	const metaRes = await request('meta', 'meta.json');
 	if (!metaRes.ok) throw new Error(`Dati di ${city.name} mancanti: esegui "pnpm prepare-data"`);
 	const meta = (await metaRes.json()) as Meta;
-	if (!meta.terrain || !meta.backdrop) throw new Error(`Dati di ${city.name} in un formato vecchio: esegui "pnpm prepare-data"`);
+	if (!meta.terrain || !meta.backdrop || !meta.overviewKm) throw new Error(`Dati di ${city.name} in un formato vecchio: esegui "pnpm prepare-data"`);
 	const heights = await decodeHeights(await terrainRes, meta);
 	performance.mark('dati');
 	const frame = new GeoFrame(meta, heights, dataDir);
@@ -104,7 +106,12 @@ async function main() {
 
 	// Terreno, con livelli di dettaglio
 	const t0 = performance.now();
-	const terrain = buildTerrain(frame, renderer, lit, ortho, city.lakeLevel);
+	let lod = await loadLod(lodRes, meta);
+	if (!lod) {
+		console.warn('terrain.lod manca o non corrisponde: calcolo qui i livelli del terreno (esegui "pnpm prepare-data")');
+		lod = analyzeTerrain(heights, meta);
+	}
+	const terrain = buildTerrain(frame, renderer, lit, ortho, lod, city.lakeLevel);
 	terrain.group.renderOrder = ORDER.terrain;
 	scene.add(terrain.group);
 	console.info(`terreno costruito in ${Math.round(performance.now() - t0)} ms`);
@@ -130,7 +137,7 @@ async function main() {
 	const lake =
 		city.lakeLevel === undefined
 			? undefined
-			: createLake(frame, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
+			: createLake(frame, lod, city.lakeLevel, atmosphere.sun, true, renderer.capabilities.getMaxAnisotropy(), (render) =>
 					withNearbyBuildingsOnly(buildings, camera.position, 600, () =>
 						backdrop.withNearbyOnly(camera.position, 600, () =>
 							trees.withNearbyOnly(camera.position, 500, () => {
@@ -187,7 +194,7 @@ async function main() {
 		flash(`E ${Math.round(e).toLocaleString('de-CH')} · N ${Math.round(n).toLocaleString('de-CH')}`);
 	}, city.name);
 
-	ortho.onOverview((image) => minimap.setOverview(image));
+	ortho.onOverview((image, part) => minimap.setOverview(image, part));
 
 	// Percorso disegnato a clic (tasto P)
 	const tourPanel = $('tour');
